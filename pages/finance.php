@@ -383,7 +383,7 @@ $seqState = json_decode((string)@file_get_contents('/var/lib/kadam-sequence.json
 foreach (($seqState['currents'] ?? []) as $c)
     if (!empty($c['always'])) $pool_perm[(string)$c['domain']] = true;
 
-$per_hour = $real_cpc = [];
+$per_hour = $raw_hour = $real_cpc = [];
 $dom_db = [];
 $q = $db->query("SELECT domain, db_name FROM crm_domains WHERE status='live' AND db_name<>''");
 while ($q && ($x = $q->fetch_assoc())) $dom_db[$x['domain']] = $x['db_name'];
@@ -404,17 +404,19 @@ foreach ($dom_db as $dom => $dbn) {
         $unreadable[$dom] = 'нет доступа к базе';
         continue;
     }
-    $parts[] = "SELECT $q AS dom, ts, COALESCE(NULLIF(c4,'')+0, cost, 0) AS cpc
+    $parts[] = "SELECT $q AS dom, ts, ip, COALESCE(NULLIF(c4,'')+0, cost, 0) AS cpc
                   FROM `$d`.clicks WHERE ts >= CURDATE() AND campaign_id <> '1'";
 }
 if ($parts) {
     $res = @$db->query("SELECT dom,
-                               SUM(ts >= NOW() - INTERVAL 1 HOUR) h,
+                               COUNT(DISTINCT CASE WHEN ts >= NOW() - INTERVAL 1 HOUR THEN ip END) h,
+                               SUM(ts >= NOW() - INTERVAL 1 HOUR) raw_h,
                                COUNT(*) n, SUM(cpc) sp
                           FROM (" . implode(' UNION ALL ', $parts) . ") u
                          GROUP BY dom");
     while ($res && ($x = $res->fetch_assoc())) {
-        $per_hour[$x['dom']] = (int)$x['h'];
+        $per_hour[$x['dom']] = (int)$x['h'];       // уникальные посетители за час (по IP)
+        $raw_hour[$x['dom']] = (int)$x['raw_h'];   // сырые клики/просмотры за час
         $real_cpc[$x['dom']] = (int)$x['n'] > 0 ? (float)$x['sp'] / (int)$x['n'] : 0.0;
     }
 }
@@ -1148,7 +1150,7 @@ echo '<tr>
   <th>Campaign<br>ID</th>
   <th>Spend</th>
   <th>Clicks<br>(Kadam)</th>
-  <th>Клики/час</th>
+  <th title="Уникальные IP за последний час; сырые клики — в подсказке ячейки">Visitors/h</th>
   <th>Ставка<br>в Kadam</th>
   <th>Ext<br>revenue</th>
   <th>Profit</th>
@@ -1279,7 +1281,8 @@ $geoBtn = $geoDid > 0
   echo '<td><b>'.h(money_fmt($r['spend'], 4)).'</b></td>';
   echo '<td class="center">'.$clicksBadge.'</td>';
   $ph = $per_hour[$r['topic']] ?? 0;
-  echo '<td>'.($ph > 0 ? h(number_format($ph, 0, '.', ' ')) : '—').'</td>';
+  $rawph = $raw_hour[$r['topic']] ?? 0;
+  echo '<td title="сырых кликов за час: '.h(number_format($rawph, 0, '.', ' ')).'">'.($ph > 0 ? h(number_format($ph, 0, '.', ' ')) : '—').'</td>';
   /* ставка, которую кампания держит в кабинете прямо сейчас: средняя по гео
      и максимум — по ним видно и общий уровень, и не уехало ли что-то вверх */
   $ks = $kadam_state[(string)$r['campaign_id']] ?? null;
@@ -1330,7 +1333,7 @@ foreach ($kadam_state as $cid => $st2)
     if (isset($our_cids[(string)$cid]) && (float)($st2['bid_avg'] ?? 0) > 0)
         $bids_now[] = (float)$st2['bid_avg'];
 $total_bid = $bids_now ? array_sum($bids_now) / count($bids_now) : 0.0;
-echo '<td>'.h(number_format($total_per_hour, 0, '.', ' ')).'</td>';
+echo '<td title="сырых кликов за час: '.h(number_format(array_sum($raw_hour), 0, '.', ' ')).'">'.h(number_format($total_per_hour, 0, '.', ' ')).'</td>';
 echo '<td>'.($total_bid > 0 ? h(number_format($total_bid, 5)) : '—').'</td>';
 echo '<td>'.h(money_fmt($total_rev, 6)).'</td>';
 echo '<td>'.h(money_fmt($total_profit, 6)).'</td>';
