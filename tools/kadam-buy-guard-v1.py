@@ -155,10 +155,12 @@ def main():
             if not apply:
                 log('DRY RESUME %s (%s) status=0; pass --apply to write' % (resume, c['name']))
                 return
+            baseline = spend_today(token, resume, day)
             ok, detail = set_status(token, resume, 1)
             if ok:
                 s = state.get(resume, {})
-                s.update({'retest_day': day, 'manual_resume': True})
+                s.update({'retest_day': day, 'manual_resume': True,
+                          'resume_day': day, 'resume_spend': baseline})
                 state[resume] = s
                 with open(STATE, 'w') as f:
                     json.dump(state, f, ensure_ascii=False)
@@ -185,8 +187,12 @@ def main():
         spend = spend_today(token, cid, day)
         rv = rev.get(reg[cid], 0.0)
         s = state.get(cid, {})
-        if st in ACTIVE_STATUS and eligible(1, spend, rv):
-            what = 'OFF spend=%.4f rev=%.4f roi=%.2f' % (spend, rv, (rv - spend) / spend)
+        base = float(s.get('resume_spend') or 0) if (
+            s.get('manual_resume') and s.get('resume_day') == day) else 0.0
+        fresh = max(0.0, spend - base)
+        if st in ACTIVE_STATUS and eligible(1, fresh, rv):
+            what = 'OFF spend=%.4f (+%.4f since resume) rev=%.4f roi=%.2f' % (
+                spend, fresh, rv, (rv - fresh) / fresh if fresh > 0 else 0)
             if dry:
                 log('DRY %s %s' % (cid, what))
                 continue
