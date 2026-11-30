@@ -189,6 +189,24 @@ if ($clone !== '' && preg_match('/^[A-Za-z0-9_]+$/', $clone)) {
   }
 }
 
+// События входной страницы: JS-ready, 10s+ видео, просмотры на пользователя.
+$landBySite = []; $landWatch = 0; $landUsers = 0; $landViews = 0;
+if ($clone !== '' && preg_match('/^[A-Za-z0-9_]+$/', $clone)) {
+  try {
+    $q = $db->query("SELECT site_ref, SUM(event_type='video_watch10') w10,
+                            COUNT(DISTINCT uiq) users,
+                            SUM(CASE WHEN event_type='page_view' THEN views ELSE 0 END) views
+                       FROM `$clone`.landing_events WHERE ts >= UTC_DATE() GROUP BY site_ref");
+    if ($q) while ($x = $q->fetch_assoc()) {
+      $landBySite[(string)$x['site_ref']] = [
+        'w10' => (int)$x['w10'], 'users' => (int)$x['users'], 'views' => (int)$x['views'],
+      ];
+      $landWatch += (int)$x['w10']; $landUsers += (int)$x['users']; $landViews += (int)$x['views'];
+    }
+  } catch (Throwable $e) { /* таблицы нет — метрики н/д */ }
+}
+$viewsPerUser = $landUsers > 0 ? $landViews / $landUsers : null;
+
 // Глубина: VibeMetrics считает её по домену, связи паблишер↔сессия нет.
 $vmDepth = null;
 $q = $db->query("SELECT meta_json FROM crm_finance_ticks WHERE domain_id=" . (int)$domainId
@@ -275,6 +293,10 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
   <?= fg_badge('наши клики ' . (int)$ourTotalClicks, 'info') ?>
   <?= fg_badge('наш расход $' . fg_num($ourTotalCost, 4), 'info') ?>
   <?= fg_badge('доход домена $' . fg_num($domainRev, 4), $domainRev > 0 ? 'success' : 'danger') ?>
+  <?php $clkAll = array_sum(array_column($pubOur, 'clicks')); $jsAll = array_sum(array_column($pubOur, 'js_ok')); ?>
+  <?= fg_badge('JS ' . ($clkAll > 0 ? fg_num($jsAll / $clkAll * 100, 2) . '%' : '—'), $clkAll > 0 && $jsAll == 0 ? 'danger' : 'info') ?>
+  <?= fg_badge('10s+ ' . (int)$landWatch, 'warning') ?>
+  <?= fg_badge('views/user ' . ($viewsPerUser === null ? '—' : fg_num($viewsPerUser, 1)), 'info') ?>
   <a class="btn btn-sm btn-outline-secondary" href="menu.php?page=finance">← Finance</a>
   <a class="btn btn-sm btn-outline-secondary" href="menu.php?page=finance_geo&domain_id=<?= (int)$domainId ?>">⟳ Обновить</a>
   <span class="text-secondary small">день <?= fg_h($day) ?> UTC · обновлено <?= gmdate('H:i:s') ?> UTC · ставки и гео не меняются</span>
@@ -390,11 +412,21 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
     <thead class="table-light"><tr>
       <th>macrosId (site)</th><th>BL</th><th>Показы</th><th>Клики Kadam</th><th>Расход</th>
       <th>ROI</th><th>CPM</th><th>Наши клики</th><th title="доля кликов, где сработал JS">JS %</th>
-      <th>Наш расход</th><th>Наш доход</th><th>Глубина</th><th>Ставка</th>
+      <th>Наш расход</th><th>Наш доход</th><th>Глубина</th><th>10s+</th>
+      <th title="просмотров на уникального юзера входной страницы">Views/user</th>
+      <th title="доход домена, распределённый пропорционально кликам паблишера, минус расход Kadam">≈Profit</th>
+      <th>≈ROI</th><th>Ставка</th>
     </tr></thead>
     <tbody>
-    <?php if (!$siteRows): ?><tr><td colspan="13" class="text-center text-secondary">Нет данных /stats/sites</td></tr><?php endif; ?>
-    <?php foreach ($siteRows as $s): $o = $pubOur[$s['zone']] ?? null; ?>
+    <?php $sumSiteClicks = array_sum(array_column($siteRows, 'clicks')); ?>
+    <?php if (!$siteRows): ?><tr><td colspan="17" class="text-center text-secondary">Нет данных /stats/sites</td></tr><?php endif; ?>
+    <?php foreach ($siteRows as $s):
+      $o = $pubOur[$s['zone']] ?? null;
+      $land = $landBySite[$s['zone']] ?? null;
+      $approxRev = $o ? (float)$o['rev'] : ($sumSiteClicks > 0 ? $domainRev * $s['clicks'] / $sumSiteClicks : 0.0);
+      $pProfit = $approxRev - $s['spend'];
+      $pRoi = $s['spend'] > 0 ? $pProfit / $s['spend'] * 100 : null;
+    ?>
       <tr>
         <td><code><?= fg_h($s['zone']) ?></code></td>
         <td><?= $s['bl'] ? fg_badge('BL', 'danger') : '—' ?></td>
@@ -408,6 +440,10 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
         <td><?= $o ? '$' . fg_num($o['cost'], 4) : '—' ?></td>
         <td><?= $o ? '$' . fg_num($o['rev'], 4) : '—' ?></td>
         <td>н/д</td>
+        <td><?= $land ? (int)$land['w10'] : '—' ?></td>
+        <td><?= $land && $land['users'] > 0 ? fg_num($land['views'] / $land['users'], 1) : '—' ?></td>
+        <td style="color:<?= $pProfit < 0 ? '#b00' : '#080' ?>"><?= $pProfit < 0 ? '−' : '' ?>$<?= fg_num(abs($pProfit), 4) ?></td>
+        <td style="color:<?= $pRoi !== null && $pRoi < 0 ? '#b00' : '#080' ?>"><?= $pRoi === null ? '—' : fg_num($pRoi, 1) . '%' ?></td>
         <td><?= $s['bid'] !== null ? '$' . fg_num((float)$s['bid'], 6) : '—' ?></td>
       </tr>
     <?php endforeach; ?>
