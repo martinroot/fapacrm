@@ -1,0 +1,254 @@
+<?php
+declare(strict_types=1);
+
+/**
+ * pages/finance_geo.php — GEO-разрез одной РК для кнопки GEO в finance.
+ *
+ * Источники (только живые, без выдуманных чисел):
+ *  - Kadam v1 GET /campaigns/{id}  -> статус, ставки по странам, лимиты
+ *  - Kadam v1 POST /stats/extended с pathIds:[130] -> показы/клики/расход/ROI по стране
+ *  - db_<domain>.clicks -> НАШИ клики/расход(c4)/JS по коду страны
+ *  - Takoloco /statistics/push/country -> доход по стране (только где есть зоны)
+ *  - crm_finance_daily -> доход домена целиком (MyBid и др.; без geo-атрибуции)
+ *
+ * День считается по UTC (timezone=0), чтобы совпадать с кабинетом Kadam.
+ * Изменения ставок/гео здесь не применяются — только визуализация.
+ */
+
+csrf_check();
+$db = db_connect();
+
+if (!function_exists('fg_h')) {
+  function fg_h($v): string { return htmlspecialchars((string)$v, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'); }
+}
+function fg_num($v, int $d = 2): string { return number_format((float)$v, $d, '.', ' '); }
+function fg_curl_json(string $url, string $token, ?array $body = null): array {
+  $ch = curl_init($url);
+  $headers = ['Authorization: Bearer ' . $token, 'Accept: application/json', 'User-Agent: curl/8.5.0'];
+  $opt = [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 45, CURLOPT_CONNECTTIMEOUT => 10,
+          CURLOPT_ENCODING => '', CURLOPT_HTTPHEADER => $headers];
+  if ($body !== null) {
+    $headers[] = 'Content-Type: application/json';
+    $opt[CURLOPT_HTTPHEADER] = $headers;
+    $opt[CURLOPT_CUSTOMREQUEST] = 'POST';
+    $opt[CURLOPT_POSTFIELDS] = json_encode($body, JSON_UNESCAPED_SLASHES);
+  }
+  curl_setopt_array($ch, $opt);
+  $raw = curl_exec($ch);
+  $http = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+  curl_close($ch);
+  $j = json_decode((string)$raw, true);
+  return ['http' => $http, 'json' => is_array($j) ? $j : []];
+}
+
+$domainId = req_int('domain_id', 0);
+$day = gmdate('Y-m-d');
+
+$domain = null;
+if ($domainId > 0) {
+  $q = $db->query('SELECT id, domain, db_name FROM crm_domains WHERE id=' . (int)$domainId . ' LIMIT 1');
+  if ($q) $domain = $q->fetch_assoc();
+}
+if (!$domain) { echo '<div class="alert alert-warning m-3">Домен не найден.</div>'; return; }
+
+$cid = 0;
+$q = $db->query('SELECT campaign_id FROM crm_buy_campaigns WHERE domain_id=' . (int)$domainId . ' AND is_enabled=1 LIMIT 1');
+if ($q && ($x = $q->fetch_row())) $cid = (int)$x[0];
+if ($cid <= 0) { echo '<div class="alert alert-warning m-3">Активная РК домена в реестре не найдена.</div>'; return; }
+
+$token = '';
+$q = $db->query("SELECT params_json FROM crm_cron_jobs WHERE connector='kadam_cost_v1' AND is_enabled=1 ORDER BY updated_at DESC LIMIT 1");
+if ($q && ($x = $q->fetch_row())) {
+  $p = json_decode((string)$x[0], true);
+  $token = (string)($p['bearer'] ?? ($p['api_key'] ?? ''));
+}
+if ($token === '') { echo '<div class="alert alert-warning m-3">Нет bearer Kadam в CRM.</div>'; return; }
+
+$api = 'https://partners.kadam.net/api/v1';
+$camp = fg_curl_json($api . '/campaigns/' . $cid, $token);
+$stats = fg_curl_json($api . '/stats/extended', $token, [
+  'campaignIds' => [$cid], 'perPage' => 500, 'pathIds' => [130],
+  'filters' => ['dateFrom' => $day, 'dateTo' => $day, 'timezone' => 0],
+]);
+$campData = $camp['json']['data'] ?? [];
+$status = (int)($campData['status'] ?? -1);
+$statusLabel = [0=>'пауза',10=>'активна',20=>'ожидает оплаты',120=>'нет средств',140=>'блокирована',200=>'модерация'][$status] ?? 'неизвестно';
+
+// Ставки Kadam: один или несколько наборов {bid, leadCost, countries:[id,...]}
+$bidByCountry = [];
+foreach ((array)($campData['bids'] ?? []) as $b) {
+  $bid = (float)($b['bid'] ?? 0);
+  $lead = (float)($b['leadCost'] ?? 0);
+  foreach ((array)($b['countries'] ?? []) as $kid) {
+    $bidByCountry[(int)$kid] = ['bid' => $bid, 'lead' => $lead];
+  }
+}
+
+// Соответствие id страны Kadam -> ISO-код
+$ccById = [];
+$q = $db->query("SELECT kadam_id, cc FROM fapacrm.kadam_geolist WHERE kadam_id>0 AND cc<>''");
+if ($q) while ($x = $q->fetch_assoc()) $ccById[(int)$x['kadam_id']] = strtoupper((string)$x['cc']);
+$ccToId = array_flip($ccById);
+
+// Kadam: разбивка по странам (slice_value из pathIds[130])
+$rows = [];
+foreach ((array)($stats['json']['data']['rows'] ?? []) as $r) {
+  $name = (array)($r['name'] ?? []);
+  if (($name['type'] ?? '') !== 'slice_value') continue;
+  $kid = (int)($name['id'] ?? 0);
+  $cc = $ccById[$kid] ?? '';
+  $key = $cc !== '' ? $cc : ('K' . $kid);
+  $rows[$key] = [
+    'cc' => $cc, 'kid' => $kid, 'title' => (string)($name['title'] ?? $cc),
+    'k_views' => (float)str_replace(' ', '', (string)($r['views'] ?? 0)),
+    'k_clicks' => (float)str_replace(' ', '', (string)($r['clicks'] ?? 0)),
+    'k_spend' => (float)str_replace([' ', '$'], '', (string)($r['spending'] ?? 0)),
+    'k_roi' => (float)($r['ROI'] ?? 0),
+    'k_ctr' => (float)($r['CTR'] ?? 0),
+    'our_clicks' => 0, 'our_cost' => 0.0, 'our_live' => 0,
+    'taco_rev' => 0.0, 'taco_imp' => 0,
+  ];
+}
+
+// Наши клики: код страны хранится в `country`, fallback — c3 (макрос Kadam)
+$clone = (string)$domain['db_name'];
+if ($clone !== '' && preg_match('/^[A-Za-z0-9_]+$/', $clone)) {
+  $q = $db->query("SELECT UPPER(COALESCE(NULLIF(country,''),c3)) cc, COUNT(*) n,
+                          ROUND(SUM(cost),6) cost, SUM(js>0) live
+                     FROM `$clone`.clicks
+                    WHERE ts >= UTC_DATE() AND campaign_id='" . $db->real_escape_string((string)$cid) . "'
+                    GROUP BY cc");
+  if ($q) while ($x = $q->fetch_assoc()) {
+    $cc = strtoupper(trim((string)$x['cc']));
+    if ($cc === '') continue;
+    if (!isset($rows[$cc])) $rows[$cc] = [
+      'cc'=>$cc,'kid'=>(int)($ccToId[$cc] ?? 0),'title'=>$cc,'k_views'=>0,'k_clicks'=>0,
+      'k_spend'=>0.0,'k_roi'=>0.0,'k_ctr'=>0.0,'our_clicks'=>0,'our_cost'=>0.0,'our_live'=>0,
+      'taco_rev'=>0.0,'taco_imp'=>0,
+    ];
+    $rows[$cc]['our_clicks'] = (int)$x['n'];
+    $rows[$cc]['our_cost'] = (float)$x['cost'];
+    $rows[$cc]['our_live'] = (int)$x['live'];
+  }
+}
+
+// Доход по стране: Takoloco отдаёт Code2; MyBid такого разреза не даёт.
+$q = $db->query("SELECT params_json FROM crm_cron_jobs WHERE connector='tacoloco_revenue'
+                  AND domain_id=" . (int)$domainId . " AND is_enabled=1 LIMIT 1");
+$tacoOn = false;
+if ($q && ($x = $q->fetch_row())) {
+  $tp = json_decode((string)$x[0], true);
+  $ttoken = (string)($tp['token'] ?? '');
+  $base = rtrim((string)($tp['base_url'] ?? 'https://api.tacolo.co'), '/');
+  if ($ttoken !== '') {
+    $tacoOn = true;
+    $u = $base . '/publisher/v1/statistics/push/country?' . http_build_query(
+      ['startDate' => $day, 'endDate' => $day, 'token' => $ttoken], '', '&', PHP_QUERY_RFC3986);
+    $t = fg_curl_json($u, '', null);
+    foreach ((array)($t['json']['data'] ?? $t['json'] ?? []) as $one) {
+      if (!is_array($one)) continue;
+      $cc = strtoupper((string)($one['Code2'] ?? ''));
+      if ($cc === '' || !isset($rows[$cc])) continue;
+      $rows[$cc]['taco_rev'] += (float)($one['Revenue'] ?? 0);
+      $rows[$cc]['taco_imp'] += (int)($one['Impressions'] ?? 0);
+    }
+  }
+}
+
+// Доход домена целиком (MyBid и др.) — без разбивки по странам
+$domainRev = 0.0;
+$q = $db->query("SELECT ROUND(SUM(amount),6) FROM crm_finance_daily
+                  WHERE domain_id=" . (int)$domainId . " AND kind='revenue' AND d='" . $day . "'");
+if ($q && ($x = $q->fetch_row())) $domainRev = (float)$x[0];
+
+$guardState = [];
+$rawState = @file_get_contents('/var/lib/kadam-buy-guard-v1.json');
+if ($rawState !== false) { $gs = json_decode($rawState, true); if (is_array($gs)) $guardState = $gs[(string)$cid] ?? []; }
+
+$kTotalSpend = 0.0; $kTotalClicks = 0.0; $ourTotalClicks = 0; $ourTotalCost = 0.0;
+foreach ($rows as $r) {
+  $kTotalSpend += $r['k_spend']; $kTotalClicks += $r['k_clicks'];
+  $ourTotalClicks += $r['our_clicks']; $ourTotalCost += $r['our_cost'];
+}
+uasort($rows, static function ($a, $b) { return $b['k_spend'] <=> $a['k_spend']; });
+
+function fg_badge(string $text, string $cls = 'secondary'): string {
+  return '<span class="badge text-bg-' . fg_h($cls) . '">' . fg_h($text) . '</span>';
+}
+?>
+<div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+  <h4 class="m-0">GEO · <?= fg_h($domain['domain']) ?></h4>
+  <?= fg_badge('РК ' . $cid . ' · ' . $statusLabel, $status === 10 ? 'success' : 'warning') ?>
+  <?= fg_badge('Kadam $' . fg_num($kTotalSpend, 4), 'primary') ?>
+  <?= fg_badge('наши клики ' . (int)$ourTotalClicks, 'info') ?>
+  <?= fg_badge('наш расход $' . fg_num($ourTotalCost, 4), 'info') ?>
+  <?= fg_badge('доход домена $' . fg_num($domainRev, 4), $domainRev > 0 ? 'success' : 'danger') ?>
+  <span class="text-secondary small">день <?= fg_h($day) ?> UTC · ставки и гео не меняются</span>
+</div>
+
+<div class="alert alert-light border small">
+  <b>Алгоритм закупа:</b> активная РК с расходом ≥ $0.20 и отрицательным ROI → гард ставит на паузу;
+  на следующий день — retest. Сейчас:
+  <?php if ($guardState): ?>
+    off_day=<b><?= fg_h($guardState['off_day'] ?? '—') ?></b>,
+    spend_at_off=$<?= fg_num($guardState['cost'] ?? 0, 4) ?>,
+    rev=$<?= fg_num($guardState['rev'] ?? 0, 4) ?>,
+    resume_spend=$<?= fg_num($guardState['resume_spend'] ?? 0, 4) ?>.
+  <?php else: ?>состояние гарда для этой РК пустое (пауз не было).<?php endif; ?>
+  Лимиты: день $<?= fg_num($campData['dayMoneyLimit'] ?? 0, 2) ?>,
+  всего $<?= fg_num($campData['commonMoneyLimit'] ?? 0, 2) ?>,
+  кликов/день <?= fg_num($campData['dayClickLimit'] ?? 0, 0) ?>.
+</div>
+
+<div class="table-responsive">
+<table class="table table-sm table-striped table-hover align-middle">
+<thead class="table-light">
+<tr>
+  <th>Страна</th><th>Ставка Kadam</th><th>Показы</th><th>Клики Kadam</th>
+  <th>Расход Kadam</th><th>ROI Kadam</th><th>Наши клики</th><th>Наш расход</th>
+  <th>JS-живые</th><th>Доход по стране</th><th>Сигнал</th>
+</tr>
+</thead>
+<tbody>
+<?php if (!$rows): ?>
+  <tr><td colspan="11" class="text-center text-secondary">Нет данных за <?= fg_h($day) ?> — проверь статус РК и API Kadam.</td></tr>
+<?php endif; ?>
+<?php foreach ($rows as $cc => $r):
+  $bid = null;
+  if ($r['kid'] > 0 && isset($bidByCountry[$r['kid']])) $bid = $bidByCountry[$r['kid']];
+  elseif ($cc !== '' ) foreach ($bidByCountry as $bd) { /* ставки без id страны не привязать */ break; }
+  $signals = [];
+  if ($r['k_spend'] >= 0.2 && $r['k_roi'] < 0) $signals[] = fg_badge('убыточно', 'danger');
+  if ($r['our_clicks'] > 0 && !$tacoOn) $signals[] = fg_badge('нет geo-дохода', 'secondary');
+  if ($bid !== null && $bid['bid'] > 0 && $bid['bid'] < 0.0001) $signals[] = fg_badge('ниже порога аукциона', 'warning');
+  if ($r['our_clicks'] > 0 && $r['our_live'] === 0) $signals[] = fg_badge('JS не сработал', 'danger');
+  if (!$signals) $signals[] = fg_badge('норма', 'success');
+?>
+<tr>
+  <td><b><?= fg_h($r['title'] !== '' ? $r['title'] : $cc) ?></b> <?= $r['cc'] !== '' ? '<span class="text-secondary small">' . fg_h($r['cc']) . '</span>' : '' ?></td>
+  <td><?= $bid !== null ? '$' . fg_num($bid['bid'], 6) . ' <span class="text-secondary small">lead $' . fg_num($bid['lead'], 4) . '</span>' : '<span class="text-secondary">—</span>' ?></td>
+  <td><?= fg_num($r['k_views'], 0) ?></td>
+  <td><?= fg_num($r['k_clicks'], 0) ?></td>
+  <td>$<?= fg_num($r['k_spend'], 4) ?></td>
+  <td style="<?= $r['k_roi'] < 0 ? 'color:#b00;font-weight:700' : 'color:#080' ?>"><?= fg_num($r['k_roi'], 1) ?>%</td>
+  <td><?= (int)$r['our_clicks'] ?></td>
+  <td>$<?= fg_num($r['our_cost'], 4) ?></td>
+  <td><?= (int)$r['our_live'] ?></td>
+  <td><?= $tacoOn ? '$' . fg_num($r['taco_rev'], 4) . ' <span class="text-secondary small">(' . (int)$r['taco_imp'] . ' показов)</span>' : '<span class="text-secondary" title="MyBid и VibeMetrics не отдают доход по стране">н/д</span>' ?></td>
+  <td><?= implode(' ', $signals) ?></td>
+</tr>
+<?php endforeach; ?>
+</tbody>
+<tfoot class="table-light">
+<tr><th>ИТОГО</th><th></th><th></th><th><?= fg_num($kTotalClicks, 0) ?></th>
+<th>$<?= fg_num($kTotalSpend, 4) ?></th><th></th><th><?= (int)$ourTotalClicks ?></th>
+<th>$<?= fg_num($ourTotalCost, 4) ?></th><th></th>
+<th>$<?= fg_num($domainRev, 4) ?> <span class="text-secondary small">весь домен, без geo</span></th><th></th></tr>
+</tfoot>
+</table>
+</div>
+<div class="small text-secondary px-3 pb-3">
+  Расход Kadam — из <code>/stats/extended pathIds=[130]</code>, UTC. Наши клики и расход — из <code><?= fg_h($clone) ?>.clicks</code> с макросов <code>country/c3</code> и <code>c4(cpc)</code>.
+  Доход по стране есть только у Takoloco; MyBid и VibeMetrics не отдают geo-разрез, поэтому для остальных доменов он честно помечен «н/д».
+  Kadam округляет суммы в country-срезе до $0.01, поэтому итог по строкам может отличаться от general-итога РК.
+</div>

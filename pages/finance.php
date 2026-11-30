@@ -1185,7 +1185,7 @@ foreach ($rows as $r) {
     ? ' <span class="badge badge-bad" title="'.h(implode(', ', $notes)).'">!</span>'
     : '';
 
-  $geoBtn = '<a class="btn" target="_blank" href="https://'.h($r['topic']).'/cmd/menu.php?page=campaign_851694">GEO</a>';
+  $geoBtn = '<button type="button" class="btn btn-sm btn-outline-primary" data-bs-toggle="modal" data-bs-target="#geoModal" data-geo-url="menu.php?page=finance_geo&domain_id='.(int)$r['domain_id'].'">GEO</button>';
   $siteBtn = '<a class="btn" style="font-size:11px;padding:1px 6px;line-height:1.2;text-decoration:none"'
     . ' target="_blank" rel="noopener noreferrer" href="https://'.h($r['topic']).'/"'
     . ' title="Открыть https://'.h($r['topic']).'/ в новой вкладке">↗</a>';
@@ -1387,3 +1387,27 @@ if ($DBG_FIN) {
 }
 
 echo '</div>'; // wrap
+
+// GEO-модалка: живой разрез Kadam + наши клики + ставки (без правки гео/ставок)
+?>
+<div class="modal fade" id="geoModal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-xl modal-dialog-scrollable">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title">GEO · закуп и монетизация домена</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body p-0"><iframe id="geoFrame" title="GEO" style="width:100%;min-height:72vh;border:0"></iframe></div>
+    </div>
+  </div>
+</div>
+<script>
+document.getElementById('geoModal').addEventListener('show.bs.modal', function (ev) {
+  var btn = ev.relatedTarget;
+  document.getElementById('geoFrame').src = btn ? (btn.getAttribute('data-geo-url') || 'about:blank') : 'about:blank';
+});
+document.getElementById('geoModal').addEventListener('hidden.bs.modal', function () {
+  document.getElementById('geoFrame').src = 'about:blank';
+});
+</script>
+<?php

@@ -28,6 +28,7 @@ $pages = [
   'db_manager'      => __DIR__ . '/pages/db_manager.php',
   'cron_jobs'       => __DIR__ . '/pages/cron_jobs.php',
   'finance'         => __DIR__ . '/pages/finance.php',
+  'finance_geo'     => __DIR__ . '/pages/finance_geo.php',
   'ltv_predict'     => __DIR__ . '/pages/ltv_predict.php',
   'daily'           => __DIR__ . '/pages/daily.php',
   'hourly'          => __DIR__ . '/pages/hourly.php',
