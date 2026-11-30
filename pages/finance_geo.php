@@ -45,21 +45,14 @@ $domainId = req_int('domain_id', 0);
 $day = gmdate('Y-m-d');
 
 if ($domainId <= 0) {
-  echo '<div class="d-flex flex-wrap align-items-center gap-2 mb-3">'
-     . '<h4 class="m-0">GEO · выбор домена</h4>'
-     . '<a class="btn btn-sm btn-outline-secondary" href="menu.php?page=finance">← Finance</a></div>';
-  echo '<div class="alert alert-light border small">Открой GEO из колонки GEO таблицы Finance — '
-     . 'там ссылка уже с нужным <code>domain_id</code>. Или выбери домен ниже.</div>';
-  echo '<div class="list-group">';
-  $q = $db->query("SELECT d.id, d.domain, c.campaign_id FROM crm_domains d "
-                . "LEFT JOIN crm_buy_campaigns c ON c.domain_id=d.id AND c.is_enabled=1 "
-                . "ORDER BY d.domain");
-  if ($q) while ($x = $q->fetch_assoc()) {
-    echo '<a class="list-group-item list-group-item-action d-flex justify-content-between" '
-       . 'href="menu.php?page=finance_geo&domain_id=' . (int)$x['id'] . '">'
-       . fg_h($x['domain']) . '<span class="text-secondary small">РК ' . fg_h((string)($x['campaign_id'] ?? '—')) . '</span></a>';
-  }
-  echo '</div>';
+  // Открываем сразу конечную страницу первого домена с активной РК.
+  $q0 = $db->query("SELECT d.id FROM crm_domains d "
+                 . "JOIN crm_buy_campaigns c ON c.domain_id=d.id AND c.is_enabled=1 "
+                 . "ORDER BY (d.domain = 'velvetflux.click') DESC, d.domain LIMIT 1");
+  if ($q0 && ($x0 = $q0->fetch_row())) $domainId = (int)$x0[0];
+}
+if ($domainId <= 0) {
+  echo '<div class="alert alert-warning m-3">В реестре нет доменов с активной РК.</div>';
   return;
 }
 
@@ -131,12 +124,15 @@ foreach ((array)($stats['json']['data']['rows'] ?? []) as $r) {
 
 // Наши клики: код страны хранится в `country`, fallback — c3 (макрос Kadam)
 $clone = (string)$domain['db_name'];
+$cloneClickErr = false;
 if ($clone !== '' && preg_match('/^[A-Za-z0-9_]+$/', $clone)) {
-  $q = $db->query("SELECT UPPER(COALESCE(NULLIF(country,''),c3)) cc, COUNT(*) n,
-                          ROUND(SUM(cost),6) cost, SUM(js>0) live
-                     FROM `$clone`.clicks
-                    WHERE ts >= UTC_DATE() AND campaign_id='" . $db->real_escape_string((string)$cid) . "'
-                    GROUP BY cc");
+  try {
+    $q = $db->query("SELECT UPPER(COALESCE(NULLIF(country,''),c3)) cc, COUNT(*) n,
+                            ROUND(SUM(cost),6) cost, SUM(js>0) live
+                       FROM `$clone`.clicks
+                      WHERE ts >= UTC_DATE() AND campaign_id='" . $db->real_escape_string((string)$cid) . "'
+                      GROUP BY cc");
+  } catch (Throwable $e) { $q = false; $cloneClickErr = true; }
   if ($q) while ($x = $q->fetch_assoc()) {
     $cc = strtoupper(trim((string)$x['cc']));
     if ($cc === '') continue;
@@ -189,7 +185,11 @@ foreach ($rows as $r) {
   $kTotalSpend += $r['k_spend']; $kTotalClicks += $r['k_clicks'];
   $ourTotalClicks += $r['our_clicks']; $ourTotalCost += $r['our_cost'];
 }
-uasort($rows, static function ($a, $b) { return $b['k_spend'] <=> $a['k_spend']; });
+uasort($rows, static function ($a, $b) {
+  $c = ($b['k_clicks'] ?? 0) <=> ($a['k_clicks'] ?? 0);
+  if ($c !== 0) return $c;
+  return ($b['our_clicks'] ?? 0) <=> ($a['our_clicks'] ?? 0);
+});
 
 function fg_badge(string $text, string $cls = 'secondary'): string {
   return '<span class="badge text-bg-' . fg_h($cls) . '">' . fg_h($text) . '</span>';
@@ -246,7 +246,7 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
   if (!$signals) $signals[] = fg_badge('норма', 'success');
 ?>
 <tr>
-  <td><b><?= fg_h($r['title'] !== '' ? $r['title'] : $cc) ?></b> <?= $r['cc'] !== '' ? '<span class="text-secondary small">' . fg_h($r['cc']) . '</span>' : '' ?></td>
+  <td title="<?= fg_h($r['title']) ?>"><b><?= fg_h($r['cc'] !== '' ? $r['cc'] : ('K' . $r['kid'])) ?></b></td>
   <td><?= $bid !== null ? '$' . fg_num($bid['bid'], 6) . ' <span class="text-secondary small">lead $' . fg_num($bid['lead'], 4) . '</span>' : '<span class="text-secondary">—</span>' ?></td>
   <td><?= fg_num($r['k_views'], 0) ?></td>
   <td><?= fg_num($r['k_clicks'], 0) ?></td>
@@ -268,6 +268,9 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
 </tfoot>
 </table>
 </div>
+<?php if ($cloneClickErr): ?>
+<div class="alert alert-warning m-3">Наши клики по этой БД недоступны CRM-пользователю — показываем только данные Kadam.</div>
+<?php endif; ?>
 <div class="small text-secondary px-3 pb-3">
   Расход Kadam — из <code>/stats/extended pathIds=[130]</code>, UTC. Наши клики и расход — из <code><?= fg_h($clone) ?>.clicks</code> с макросов <code>country/c3</code> и <code>c4(cpc)</code>.
   Доход по стране есть только у Takoloco; MyBid и VibeMetrics не отдают geo-разрез, поэтому для остальных доменов он честно помечен «н/д».

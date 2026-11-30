@@ -1185,9 +1185,21 @@ foreach ($rows as $r) {
     ? ' <span class="badge badge-bad" title="'.h(implode(', ', $notes)).'">!</span>'
     : '';
 
-  $geoBtn = '<a class="btn btn-sm btn-outline-primary" target="_blank" rel="noopener noreferrer"'
-    . ' href="menu.php?page=finance_geo&domain_id='.(int)$r['domain_id'].'"'
-    . ' title="GEO: Kadam + наши клики + ставки по странам">GEO ↗</a>';
+// Надёжный domain_id для кнопки GEO: в строках cost-only ключа domain_id может не быть.
+if (!isset($geoIdByTopic)) {
+  $geoIdByTopic = [];
+  $q = $db->query('SELECT id, domain FROM crm_domains');
+  if ($q) while ($gx = $q->fetch_assoc()) $geoIdByTopic[strtolower((string)$gx['domain'])] = (int)$gx['id'];
+  foreach ($geoIdByTopic as $domName => $domId) $geoIdByTopic['www.' . $domName] = $domId;
+}
+
+$geoDid = (int)($r['domain_id'] ?? 0);
+if ($geoDid <= 0) $geoDid = $geoIdByTopic[strtolower((string)($r['topic'] ?? ''))] ?? 0;
+$geoBtn = $geoDid > 0
+  ? '<a class="btn btn-sm btn-outline-primary" target="_blank" rel="noopener noreferrer"'
+    . ' href="menu.php?page=finance_geo&domain_id=' . $geoDid . '"'
+    . ' title="GEO: Kadam + наши клики + ставки по странам">GEO ↗</a>'
+  : '';
   $siteBtn = '<a class="btn" style="font-size:11px;padding:1px 6px;line-height:1.2;text-decoration:none"'
     . ' target="_blank" rel="noopener noreferrer" href="https://'.h($r['topic']).'/"'
     . ' title="Открыть https://'.h($r['topic']).'/ в новой вкладке">↗</a>';
