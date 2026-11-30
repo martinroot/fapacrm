@@ -83,6 +83,28 @@ $stats = fg_curl_json($api . '/stats/extended', $token, [
   'campaignIds' => [$cid], 'perPage' => 500, 'pathIds' => [130],
   'filters' => ['dateFrom' => $day, 'dateTo' => $day, 'timezone' => 0],
 ]);
+
+// Паблишеры (site/placement) из Kadam — для второй вкладки.
+$sitesResp = fg_curl_json($api . '/stats/sites', $token, [
+  'page' => 1, 'perPage' => 100, 'filters' => ['campaignIds' => [$cid], 'view' => 'all'],
+]);
+$sitesData = $sitesResp['json']['data'] ?? [];
+$siteRows = [];
+foreach ((array)($sitesData['rows'] ?? []) as $s) {
+  $siteRows[] = [
+    'zone' => (string)($s['macrosId'] ?? ''),
+    'bl' => !empty($s['isInBlackList']),
+    'views' => (float)str_replace(' ', '', (string)($s['views'] ?? 0)),
+    'clicks' => (float)str_replace(' ', '', (string)($s['clicks'] ?? 0)),
+    'spend' => (float)str_replace([' ', '$'], '', (string)($s['spending'] ?? 0)),
+    'roi' => (float)str_replace([' ', '%'], '', (string)($s['ROI'] ?? 0)),
+    'cpm' => (float)str_replace(' ', '', (string)($s['CPM'] ?? 0)),
+    'bid' => $s['bid'] ?? null,
+  ];
+}
+usort($siteRows, static fn($a, $b) => $b['clicks'] <=> $a['clicks']);
+$siteTotal = (int)($sitesData['totalRows'] ?? count($siteRows));
+
 $campData = $camp['json']['data'] ?? [];
 $status = (int)($campData['status'] ?? -1);
 $statusLabel = [0=>'пауза',10=>'активна',20=>'ожидает оплаты',120=>'нет средств',140=>'блокирована',200=>'модерация'][$status] ?? 'неизвестно';
@@ -148,7 +170,35 @@ if ($clone !== '' && preg_match('/^[A-Za-z0-9_]+$/', $clone)) {
   }
 }
 
-// Доход по стране: Takoloco отдаёт Code2; MyBid такого разреза не даёт.
+// Метрики по паблишерам из наших кликов: c1 = site_id из макроса Kadam.
+$pubOur = [];
+if ($clone !== '' && preg_match('/^[A-Za-z0-9_]+$/', $clone)) {
+  try {
+    $q = $db->query("SELECT c1, COUNT(*) n, SUM(js>0) js_ok, ROUND(SUM(cost),6) cost,
+                            ROUND(SUM(revenue),6) rev
+                       FROM `$clone`.clicks
+                      WHERE ts >= UTC_DATE() AND campaign_id='" . $db->real_escape_string((string)$cid) . "'
+                        AND c1<>'' GROUP BY c1");
+  } catch (Throwable $e) { $q = false; }
+  if ($q) while ($x = $q->fetch_assoc()) {
+    $pubOur[(string)$x['c1']] = [
+      'clicks' => (int)$x['n'], 'js_ok' => (int)$x['js_ok'],
+      'js_pct' => (int)$x['n'] > 0 ? round((int)$x['js_ok'] / (int)$x['n'] * 100, 1) : 0.0,
+      'cost' => (float)$x['cost'], 'rev' => (float)$x['rev'],
+    ];
+  }
+}
+
+// Глубина: VibeMetrics считает её по домену, связи паблишер↔сессия нет.
+$vmDepth = null;
+$q = $db->query("SELECT meta_json FROM crm_finance_ticks WHERE domain_id=" . (int)$domainId
+              . " AND kind='metric' AND connector='vibemetrics_today' ORDER BY ts DESC LIMIT 1");
+if ($q && ($x = $q->fetch_row())) {
+  $vmMeta = json_decode((string)$x[0], true);
+  if (is_array($vmMeta)) $vmDepth = $vmMeta['depth'] ?? null;
+}
+
+// Доход по стране: Takoloco отдаёт Code2; MyBid MCP — country.
 $q = $db->query("SELECT params_json FROM crm_cron_jobs WHERE connector='tacoloco_revenue'
                   AND domain_id=" . (int)$domainId . " AND is_enabled=1 LIMIT 1");
 $tacoOn = false;
@@ -244,6 +294,18 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
   кликов/день <?= fg_num($campData['dayClickLimit'] ?? 0, 0) ?>.
 </div>
 
+<ul class="nav nav-tabs mb-3" role="tablist">
+  <li class="nav-item" role="presentation">
+    <button class="nav-link active" data-bs-toggle="tab" data-bs-target="#tabCountries" type="button">Страны</button>
+  </li>
+  <li class="nav-item" role="presentation">
+    <button class="nav-link" data-bs-toggle="tab" data-bs-target="#tabPublishers" type="button">
+      Паблишеры <span class="badge text-bg-secondary"><?= (int)$siteTotal ?></span>
+    </button>
+  </li>
+</ul>
+<div class="tab-content">
+<div class="tab-pane fade show active" id="tabCountries" role="tabpanel">
 <div class="table-responsive">
 <table class="table table-sm table-striped table-hover align-middle">
 <thead class="table-light">
@@ -315,7 +377,46 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
 <th></th></tr>
 </tfoot>
 </table>
+</div><!-- /table-responsive -->
+</div><!-- /tabCountries -->
+
+<div class="tab-pane fade" id="tabPublishers" role="tabpanel">
+  <div class="alert alert-light border small">
+    <b>Метрики паблишера:</b> Kadam — показы/клики/расход/ROI/CPM и статус BL; наши клики — <code>c1 = site_id</code>, доля кликов с JS и доход по ним.
+    Глубина: <b><?= $vmDepth !== null ? (int)$vmDepth . '%' : 'н/д' ?></b> — это значение VibeMetrics по всему домену; связи паблишер↔сессия нет, поэтому в строках честно «н/д».
+  </div>
+  <div class="table-responsive">
+  <table class="table table-sm table-striped table-hover align-middle">
+    <thead class="table-light"><tr>
+      <th>macrosId (site)</th><th>BL</th><th>Показы</th><th>Клики Kadam</th><th>Расход</th>
+      <th>ROI</th><th>CPM</th><th>Наши клики</th><th title="доля кликов, где сработал JS">JS %</th>
+      <th>Наш расход</th><th>Наш доход</th><th>Глубина</th><th>Ставка</th>
+    </tr></thead>
+    <tbody>
+    <?php if (!$siteRows): ?><tr><td colspan="13" class="text-center text-secondary">Нет данных /stats/sites</td></tr><?php endif; ?>
+    <?php foreach ($siteRows as $s): $o = $pubOur[$s['zone']] ?? null; ?>
+      <tr>
+        <td><code><?= fg_h($s['zone']) ?></code></td>
+        <td><?= $s['bl'] ? fg_badge('BL', 'danger') : '—' ?></td>
+        <td><?= fg_num($s['views'], 0) ?></td>
+        <td><?= fg_num($s['clicks'], 0) ?></td>
+        <td>$<?= fg_num($s['spend'], 4) ?></td>
+        <td style="color:<?= $s['roi'] < 0 ? '#b00' : '#080' ?>"><?= fg_num($s['roi'], 1) ?>%</td>
+        <td>$<?= fg_num($s['cpm'], 4) ?></td>
+        <td><?= $o ? (int)$o['clicks'] : '—' ?></td>
+        <td style="color:<?= $o && $o['js_pct'] == 0 ? '#b00' : '#080' ?>"><?= $o ? fg_num($o['js_pct'], 1) . '%' : '—' ?></td>
+        <td><?= $o ? '$' . fg_num($o['cost'], 4) : '—' ?></td>
+        <td><?= $o ? '$' . fg_num($o['rev'], 4) : '—' ?></td>
+        <td>н/д</td>
+        <td><?= $s['bid'] !== null ? '$' . fg_num((float)$s['bid'], 6) : '—' ?></td>
+      </tr>
+    <?php endforeach; ?>
+    </tbody>
+  </table>
+  </div>
 </div>
+</div><!-- /tab-content -->
+
 <?php if ($cloneClickErr): ?>
 <div class="alert alert-warning m-3">Наши клики по этой БД недоступны CRM-пользователю — показываем только данные Kadam.</div>
 <?php endif; ?>
