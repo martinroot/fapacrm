@@ -9,6 +9,16 @@ final class KadamCostV1 implements ConnectorInterface
 {
   public static function code(): string { return 'kadam_cost_v1'; }
 
+  private static function kadam_num($v): float
+  {
+    $s = str_replace([' ', ',', '$'], '', (string)$v);
+    if (!preg_match('/^([\d.]+)\s*([kKmM]?)$/', $s, $m)) return 0.0;
+    $n = (float)$m[1];
+    if (strtolower($m[2]) === 'k') $n *= 1000;
+    if (strtolower($m[2]) === 'm') $n *= 1000000;
+    return $n;
+  }
+
   public function run(array $params): array
   {
     $cid = (int)($params['campaign_id'] ?? 0);
@@ -37,18 +47,23 @@ final class KadamCostV1 implements ConnectorInterface
     $j = json_decode($raw, true);
     if (!is_array($j)) throw new RuntimeException('KadamCostV1: bad JSON');
     $rows = $j['data']['rows'] ?? [];
-    $spend = 0.0; $raw_spend = null;
+    $spend = 0.0; $raw_spend = null; $clicks = 0.0; $views = 0.0;
     foreach ($rows as $r) {
       if (is_array($r) && ($r['name']['type'] ?? null) === 'slice') {
         $raw_spend = $r['spending'] ?? null;
         $spend = (float)str_replace([' ', '$'], '', (string)$raw_spend);
+        $clicks = self::kadam_num($r['clicks'] ?? 0);
+        $views  = self::kadam_num($r['views'] ?? 0);
         break;
       }
     }
     return ['date' => $day, 'items' => [[
       'external_id' => 'kadam:' . $cid,
       'amount'      => $spend,
-      'meta'        => ['source' => 'kadam_v1', 'campaign_id' => $cid, 'spending_raw' => $raw_spend],
+      'meta'        => [
+        'source' => 'kadam_v1', 'campaign_id' => $cid, 'spending_raw' => $raw_spend,
+        'clicks' => $clicks, 'views' => $views,
+      ],
     ]], 'debug' => ['http' => $code, 'rows' => count($rows)]];
   }
 }
