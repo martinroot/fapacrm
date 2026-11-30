@@ -44,6 +44,25 @@ function fg_curl_json(string $url, string $token, ?array $body = null): array {
 $domainId = req_int('domain_id', 0);
 $day = gmdate('Y-m-d');
 
+if ($domainId <= 0) {
+  echo '<div class="d-flex flex-wrap align-items-center gap-2 mb-3">'
+     . '<h4 class="m-0">GEO · выбор домена</h4>'
+     . '<a class="btn btn-sm btn-outline-secondary" href="menu.php?page=finance">← Finance</a></div>';
+  echo '<div class="alert alert-light border small">Открой GEO из колонки GEO таблицы Finance — '
+     . 'там ссылка уже с нужным <code>domain_id</code>. Или выбери домен ниже.</div>';
+  echo '<div class="list-group">';
+  $q = $db->query("SELECT d.id, d.domain, c.campaign_id FROM crm_domains d "
+                . "LEFT JOIN crm_buy_campaigns c ON c.domain_id=d.id AND c.is_enabled=1 "
+                . "ORDER BY d.domain");
+  if ($q) while ($x = $q->fetch_assoc()) {
+    echo '<a class="list-group-item list-group-item-action d-flex justify-content-between" '
+       . 'href="menu.php?page=finance_geo&domain_id=' . (int)$x['id'] . '">'
+       . fg_h($x['domain']) . '<span class="text-secondary small">РК ' . fg_h((string)($x['campaign_id'] ?? '—')) . '</span></a>';
+  }
+  echo '</div>';
+  return;
+}
+
 $domain = null;
 if ($domainId > 0) {
   $q = $db->query('SELECT id, domain, db_name FROM crm_domains WHERE id=' . (int)$domainId . ' LIMIT 1');
@@ -183,7 +202,9 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
   <?= fg_badge('наши клики ' . (int)$ourTotalClicks, 'info') ?>
   <?= fg_badge('наш расход $' . fg_num($ourTotalCost, 4), 'info') ?>
   <?= fg_badge('доход домена $' . fg_num($domainRev, 4), $domainRev > 0 ? 'success' : 'danger') ?>
-  <span class="text-secondary small">день <?= fg_h($day) ?> UTC · ставки и гео не меняются</span>
+  <a class="btn btn-sm btn-outline-secondary" href="menu.php?page=finance">← Finance</a>
+  <a class="btn btn-sm btn-outline-secondary" href="menu.php?page=finance_geo&domain_id=<?= (int)$domainId ?>">⟳ Обновить</a>
+  <span class="text-secondary small">день <?= fg_h($day) ?> UTC · обновлено <?= gmdate('H:i:s') ?> UTC · ставки и гео не меняются</span>
 </div>
 
 <div class="alert alert-light border small">
