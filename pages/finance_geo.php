@@ -172,7 +172,7 @@ if ($q && ($x = $q->fetch_row())) {
 }
 
 // Доход по стране из MyBid MCP: реальный money по tag_id и разрезу country.
-$mybidByCc = [];
+$mybidByCc = []; $mybidImprByCc = [];
 $q = $db->query("SELECT params_json FROM crm_cron_jobs WHERE connector='mybid_revenue_tag'
                   AND domain_id=" . (int)$domainId . " AND is_enabled=1 LIMIT 1");
 if ($q && ($x = $q->fetch_row()) && MyBidMcp::available()) {
@@ -183,7 +183,10 @@ if ($q && ($x = $q->fetch_row()) && MyBidMcp::available()) {
       $rep = MyBidMcp::report($tagId, $day, ['country']);
       foreach (($rep['rows'] ?? []) as $row) {
         $cc = strtoupper((string)($row['country'] ?? ''));
-        if ($cc !== '') $mybidByCc[$cc] = ($mybidByCc[$cc] ?? 0.0) + (float)($row['money'] ?? 0);
+        if ($cc !== '') {
+          $mybidByCc[$cc] = ($mybidByCc[$cc] ?? 0.0) + (float)($row['money'] ?? 0);
+          $mybidImprByCc[$cc] = ($mybidImprByCc[$cc] ?? 0) + (int)($row['impressions'] ?? 0);
+        }
       }
     } catch (Throwable $e) { /* срез недоступен — покажем н/д */ }
   }
@@ -199,9 +202,10 @@ $guardState = [];
 $rawState = @file_get_contents('/var/lib/kadam-buy-guard-v1.json');
 if ($rawState !== false) { $gs = json_decode($rawState, true); if (is_array($gs)) $guardState = $gs[(string)$cid] ?? []; }
 
-$kTotalSpend = 0.0; $kTotalClicks = 0.0; $ourTotalClicks = 0; $ourTotalCost = 0.0;
+$kTotalSpend = 0.0; $kTotalClicks = 0.0; $kTotalViews = 0.0;
+$ourTotalClicks = 0; $ourTotalCost = 0.0;
 foreach ($rows as $r) {
-  $kTotalSpend += $r['k_spend']; $kTotalClicks += $r['k_clicks'];
+  $kTotalSpend += $r['k_spend']; $kTotalClicks += $r['k_clicks']; $kTotalViews += $r['k_views'];
   $ourTotalClicks += $r['our_clicks']; $ourTotalCost += $r['our_cost'];
 }
 uasort($rows, static function ($a, $b) {
@@ -246,14 +250,19 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
 <tr>
   <th>Страна</th><th>Ставка Kadam</th><th>Показы</th><th>Клики Kadam</th>
   <th>Расход Kadam</th><th>ROI Kadam</th><th>Наши клики</th><th>Наш расход</th>
-  <th>JS-живые</th><th>Доход по стране</th><th>Сигнал</th>
+  <th>JS-живые</th><th>Доход по стране</th>
+  <th title="spend / показы Kadam × 1000">CPM $</th>
+  <th title="доход / показы монетизации × 1000">EPM $</th>
+  <th title="доход − расход Kadam">Profit $</th>
+  <th title="profit / расход Kadam × 100">ROI $</th>
+  <th>Сигнал</th>
 </tr>
 </thead>
 <tbody>
 <?php if (!$rows): ?>
-  <tr><td colspan="11" class="text-center text-secondary">Нет данных за <?= fg_h($day) ?> — проверь статус РК и API Kadam.</td></tr>
+  <tr><td colspan="15" class="text-center text-secondary">Нет данных за <?= fg_h($day) ?> — проверь статус РК и API Kadam.</td></tr>
 <?php endif; ?>
-<?php foreach ($rows as $cc => $r):
+<?php $sumRev = 0.0; $sumMonImpr = 0.0; foreach ($rows as $cc => $r):
   $bid = null;
   if ($r['kid'] > 0 && isset($bidByCountry[$r['kid']])) $bid = $bidByCountry[$r['kid']];
   elseif ($cc !== '' ) foreach ($bidByCountry as $bd) { /* ставки без id страны не привязать */ break; }
@@ -267,6 +276,13 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
   $revSrc = ($tacoOn ? 'Taco ' : '') . ($mbRev !== null ? 'MyBid' : '');
   $hasRev = ($mbRev !== null || $tacoOn);
   if ($r['our_clicks'] > 0 && !$hasRev) $signals[] = fg_badge('нет geo-дохода', 'secondary');
+  $monImpr = (int)($mybidImprByCc[$r['cc']] ?? 0);
+  if ($monImpr <= 0) $monImpr = (float)$r['k_views'];
+  $cpm = $r['k_views'] > 0 ? $r['k_spend'] / $r['k_views'] * 1000 : 0.0;
+  $epm = $monImpr > 0 ? $revCountry / $monImpr * 1000 : 0.0;
+  $profit = $revCountry - $r['k_spend'];
+  $roi = $r['k_spend'] > 0 ? $profit / $r['k_spend'] * 100 : null;
+  $sumRev += $revCountry; $sumMonImpr += $monImpr;
 ?>
 <tr>
   <td title="<?= fg_h($r['title']) ?>"><b><?= fg_h($r['cc'] !== '' ? $r['cc'] : ('K' . $r['kid'])) ?></b></td>
@@ -279,6 +295,10 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
   <td>$<?= fg_num($r['our_cost'], 4) ?></td>
   <td><?= (int)$r['our_live'] ?></td>
   <td><?= $hasRev ? '$' . fg_num($revCountry, 4) . ' <span class="text-secondary small">' . fg_h($revSrc) . '</span>' : '<span class="text-secondary" title="нет geo-атрибуции ни из MyBid, ни из Takoloco">н/д</span>' ?></td>
+  <td>$<?= fg_num($cpm, 4) ?></td>
+  <td>$<?= fg_num($epm, 4) ?></td>
+  <td style="color:<?= $profit < 0 ? '#b00' : '#080' ?>"><?= $profit < 0 ? '−' : '' ?>$<?= fg_num(abs($profit), 4) ?></td>
+  <td style="color:<?= $roi !== null && $roi < 0 ? '#b00' : '#080' ?>"><?= $roi === null ? '—' : fg_num($roi, 1) . '%' ?></td>
   <td><?= implode(' ', $signals) ?></td>
 </tr>
 <?php endforeach; ?>
@@ -287,7 +307,12 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
 <tr><th>ИТОГО</th><th></th><th></th><th><?= fg_num($kTotalClicks, 0) ?></th>
 <th>$<?= fg_num($kTotalSpend, 4) ?></th><th></th><th><?= (int)$ourTotalClicks ?></th>
 <th>$<?= fg_num($ourTotalCost, 4) ?></th><th></th>
-<th>$<?= fg_num($domainRev, 4) ?> <span class="text-secondary small">весь домен, без geo</span></th><th></th></tr>
+<th>$<?= fg_num($domainRev, 4) ?> <span class="text-secondary small">весь домен, без geo</span></th>
+<th>$<?= fg_num($kTotalViews > 0 ? $kTotalSpend / $kTotalViews * 1000 : 0, 4) ?></th>
+<th>$<?= fg_num($sumMonImpr > 0 ? $sumRev / $sumMonImpr * 1000 : 0, 4) ?></th>
+<th style="color:<?= $sumRev - $kTotalSpend < 0 ? '#b00' : '#080' ?>"><?= $sumRev - $kTotalSpend < 0 ? '−' : '' ?>$<?= fg_num(abs($sumRev - $kTotalSpend), 4) ?></th>
+<th><?= $kTotalSpend > 0 ? fg_num(($sumRev - $kTotalSpend) / $kTotalSpend * 100, 1) . '%' : '—' ?></th>
+<th></th></tr>
 </tfoot>
 </table>
 </div>
