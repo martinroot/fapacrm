@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/ConnectorInterface.php';
+require_once __DIR__ . '/MyBidMcp.php';
 
 /**
  * Реальный доход MyBid по конкретному домену.
@@ -102,6 +103,41 @@ final class MyBidRevenueTag implements ConnectorInterface
 
     $tz    = (string)($params['timezone'] ?? 'UTC');
     $today = (new DateTime('now', new DateTimeZone($tz)))->format('Y-m-d');
+
+    // PRIMARY: MyBid MCP run_report — честный money по конкретному tag_id.
+    // Старый stats API кэширует/смешивает аккаунт и занижает доход.
+    if (MyBidMcp::available()) {
+      $tagId = MyBidMcp::tagId($tag);
+      if ($tagId > 0) {
+        try {
+          $rep = MyBidMcp::report($tagId, $today, []);
+          $row = $rep['rows'][0] ?? null;
+          if (is_array($row)) {
+            $money = round((float)($row['money'] ?? 0), 6);
+            return [
+              'date'  => $today,
+              'items' => [[
+                'external_id' => 'tag:' . $tag,
+                'amount'      => $money,
+                'meta'        => [
+                  'оценка'         => false,
+                  'тег'            => $tag,
+                  'тег_найден'     => true,
+                  'показы'         => (int)($row['impressions'] ?? 0),
+                  'клики'          => (int)($row['clicks'] ?? 0),
+                  'доход_аккаунта' => $money,
+                  'источник'       => 'mybid_mcp',
+                  'tag_id'         => $tagId,
+                  'из_кэша'        => (bool)($rep['cached'] ?? false),
+                  'кэш_просрочен'  => false,
+                ],
+              ]],
+              'debug' => ['tag' => $tag, 'tag_id' => $tagId, 'found' => true, 'amount' => $money, 'source' => 'mybid_mcp'],
+            ];
+          }
+        } catch (Throwable $e) { /* fallback на старый stats API */ }
+      }
+    }
 
     $r    = $this->fetch_rows($token, $url, $today);
     $rows = $r['rows'];

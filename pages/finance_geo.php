@@ -17,6 +17,7 @@ declare(strict_types=1);
 
 csrf_check();
 $db = db_connect();
+require_once __DIR__ . '/../lib/connectors/MyBidMcp.php';
 
 if (!function_exists('fg_h')) {
   function fg_h($v): string { return htmlspecialchars((string)$v, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'); }
@@ -170,6 +171,24 @@ if ($q && ($x = $q->fetch_row())) {
   }
 }
 
+// Доход по стране из MyBid MCP: реальный money по tag_id и разрезу country.
+$mybidByCc = [];
+$q = $db->query("SELECT params_json FROM crm_cron_jobs WHERE connector='mybid_revenue_tag'
+                  AND domain_id=" . (int)$domainId . " AND is_enabled=1 LIMIT 1");
+if ($q && ($x = $q->fetch_row()) && MyBidMcp::available()) {
+  $mp = json_decode((string)$x[0], true);
+  $tagId = MyBidMcp::tagId((string)($mp['tag_name'] ?? ''));
+  if ($tagId > 0) {
+    try {
+      $rep = MyBidMcp::report($tagId, $day, ['country']);
+      foreach (($rep['rows'] ?? []) as $row) {
+        $cc = strtoupper((string)($row['country'] ?? ''));
+        if ($cc !== '') $mybidByCc[$cc] = ($mybidByCc[$cc] ?? 0.0) + (float)($row['money'] ?? 0);
+      }
+    } catch (Throwable $e) { /* срез недоступен — покажем н/д */ }
+  }
+}
+
 // Доход домена целиком (MyBid и др.) — без разбивки по странам
 $domainRev = 0.0;
 $q = $db->query("SELECT ROUND(SUM(amount),6) FROM crm_finance_daily
@@ -240,10 +259,14 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
   elseif ($cc !== '' ) foreach ($bidByCountry as $bd) { /* ставки без id страны не привязать */ break; }
   $signals = [];
   if ($r['k_spend'] >= 0.2 && $r['k_roi'] < 0) $signals[] = fg_badge('убыточно', 'danger');
-  if ($r['our_clicks'] > 0 && !$tacoOn) $signals[] = fg_badge('нет geo-дохода', 'secondary');
   if ($bid !== null && $bid['bid'] > 0 && $bid['bid'] < 0.0001) $signals[] = fg_badge('ниже порога аукциона', 'warning');
   if ($r['our_clicks'] > 0 && $r['our_live'] === 0) $signals[] = fg_badge('JS не сработал', 'danger');
   if (!$signals) $signals[] = fg_badge('норма', 'success');
+  $mbRev = $mybidByCc[$r['cc']] ?? null;
+  $revCountry = (float)($r['taco_rev'] ?? 0) + (float)($mbRev ?? 0);
+  $revSrc = ($tacoOn ? 'Taco ' : '') . ($mbRev !== null ? 'MyBid' : '');
+  $hasRev = ($mbRev !== null || $tacoOn);
+  if ($r['our_clicks'] > 0 && !$hasRev) $signals[] = fg_badge('нет geo-дохода', 'secondary');
 ?>
 <tr>
   <td title="<?= fg_h($r['title']) ?>"><b><?= fg_h($r['cc'] !== '' ? $r['cc'] : ('K' . $r['kid'])) ?></b></td>
@@ -255,7 +278,7 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
   <td><?= (int)$r['our_clicks'] ?></td>
   <td>$<?= fg_num($r['our_cost'], 4) ?></td>
   <td><?= (int)$r['our_live'] ?></td>
-  <td><?= $tacoOn ? '$' . fg_num($r['taco_rev'], 4) . ' <span class="text-secondary small">(' . (int)$r['taco_imp'] . ' показов)</span>' : '<span class="text-secondary" title="MyBid и VibeMetrics не отдают доход по стране">н/д</span>' ?></td>
+  <td><?= $hasRev ? '$' . fg_num($revCountry, 4) . ' <span class="text-secondary small">' . fg_h($revSrc) . '</span>' : '<span class="text-secondary" title="нет geo-атрибуции ни из MyBid, ни из Takoloco">н/д</span>' ?></td>
   <td><?= implode(' ', $signals) ?></td>
 </tr>
 <?php endforeach; ?>
@@ -273,6 +296,6 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
 <?php endif; ?>
 <div class="small text-secondary px-3 pb-3">
   Расход Kadam — из <code>/stats/extended pathIds=[130]</code>, UTC. Наши клики и расход — из <code><?= fg_h($clone) ?>.clicks</code> с макросов <code>country/c3</code> и <code>c4(cpc)</code>.
-  Доход по стране есть только у Takoloco; MyBid и VibeMetrics не отдают geo-разрез, поэтому для остальных доменов он честно помечен «н/д».
+  Доход по стране: MyBid MCP (`run_report` с разрезами tag_id + country) и Takoloco, где есть зоны. Где geo-атрибуции нет — честно «н/д».
   Kadam округляет суммы в country-срезе до $0.01, поэтому итог по строкам может отличаться от general-итога РК.
 </div>
