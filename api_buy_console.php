@@ -357,7 +357,8 @@ if ($action === 'test_on' || $action === 'test_off') {
                         ON DUPLICATE KEY UPDATE expires_at=VALUES(expires_at),criteria_json=VALUES(criteria_json),reason=VALUES(reason)');
     $reason = req_str('reason', 'тест из GEO');
     $who = 'crm:' . (string)($_SERVER['REMOTE_USER'] ?? 'basic-auth');
-    $st->bind_param('iisssis', $cid, $did, $reason, json_encode($criteria, JSON_UNESCAPED_UNICODE), $hours, $who);
+    $criteriaJson = json_encode($criteria, JSON_UNESCAPED_UNICODE);
+    $st->bind_param('iisssis', $cid, $did, $reason, $criteriaJson, $hours, $who);
   } else {
     $st = $db->prepare('DELETE FROM crm_buy_test_mode WHERE campaign_id=?');
     $st->bind_param('i', $cid);
