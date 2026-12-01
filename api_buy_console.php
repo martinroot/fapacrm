@@ -3,6 +3,7 @@ declare(strict_types=1);
 /** api_buy_console.php — JSON-бэкенд единой страницы закупа (Kadam v1 + CRM). */
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/lib/BuyControl.php';
+require_once __DIR__ . '/lib/BuySuggest.php';
 header('Content-Type: application/json; charset=utf-8');
 
 csrf_check();
@@ -49,6 +50,14 @@ function bc_req(string $method, string $path, string $token, ?array $body = null
   $j = json_decode((string)$raw, true);
   return ['http' => $http, 'json' => is_array($j) ? $j : [], 'raw' => (string)$raw];
 }
+function bc_max_bid(string $token, int $cid): float
+{
+  $r = bc_req('GET', '/stats/extended/campaign-restrictions/' . $cid, $token);
+  $raw = $r['json']['data']['maxBid'] ?? ($r['json']['data']['max_bid'] ?? null);
+  $v = (float)str_replace(['$', ' '], '', (string)$raw);
+  return $v > 0 ? min($v, 10.0) : 0.0215;
+}
+
 function bc_token(mysqli $db, int $cid, bool $validate = true): string {
   $q = $db->query("SELECT params_json FROM crm_cron_jobs WHERE connector='kadam_cost_v1' AND is_enabled=1 ORDER BY updated_at DESC LIMIT 20");
   while ($q && ($x = $q->fetch_row())) {
@@ -247,23 +256,115 @@ if ($action === 'log') {
   bc_out(['success' => true, 'data' => $items]);
 }
 
+if ($action === 'algorithm') {
+  $domain = bc_domain($db, req_int('domain_id', 0));
+  $q = $db->query('SELECT * FROM crm_buy_algorithm_settings WHERE campaign_id=' . (int)$domain['cid'] . ' LIMIT 1');
+  $data = ($q && ($x = $q->fetch_assoc())) ? $x : [];
+  bc_out(['success' => true, 'data' => $data, 'csrf' => csrf_token()]);
+}
+
+if ($action === 'mcp_report') {
+  require_once __DIR__ . '/lib/connectors/MyBidMcp.php';
+  $days = min(30, max(1, req_int('days', 7)));
+  if (!MyBidMcp::available()) bc_out(['success' => false, 'error' => 'MyBid MCP token недоступен'], 503);
+  $domain = bc_domain($db, req_int('domain_id', 0));
+  $q = $db->query("SELECT params_json FROM crm_cron_jobs WHERE connector='mybid_revenue_tag' AND is_enabled=1 LIMIT 1");
+  $x = $q ? $q->fetch_row() : null;
+  $p = $x ? json_decode((string)$x[0], true) : [];
+  $tag = MyBidMcp::tagId((string)($p['tag_name'] ?? $domain['domain']));
+  if (!$tag) bc_out(['success' => false, 'error' => 'тег MyBid для домена не найден'], 404);
+  $to = gmdate('Y-m-d');
+  $from = gmdate('Y-m-d', time() - ($days - 1) * 86400);
+  $rep = MyBidMcp::reportRange($tag, $from, $to, ['country'], req_int('fresh', 0) === 1);
+  bc_out(['success' => true, 'tag_id' => $tag, 'from' => $from, 'to' => $to,
+          'days' => $days, 'rows' => $rep['rows'], 'totals' => $rep['totals'],
+          'cached' => (bool)$rep['cached'], 'truncated' => (bool)$rep['truncated']]);
+}
+
+if ($action === 'top_countries') {
+  require_once __DIR__ . '/lib/connectors/MyBidMcp.php';
+  $domain = bc_domain($db, req_int('domain_id', 0));
+  $did = (int)$domain['id'];
+  $cid = $domain['cid'];
+  $tok = bc_token($db, $cid, false);
+  $cfgRow = [];
+  $q = $db->query('SELECT * FROM crm_buy_algorithm_settings WHERE campaign_id=' . $cid . ' LIMIT 1');
+  if ($q && ($x = $q->fetch_assoc())) $cfgRow = $x;
+  $limit = max(1, min(50, (int)($cfgRow['top_countries_limit'] ?? 10)));
+  $cfg = [
+    'coef_cpc' => (float)($cfgRow['coef_cpc'] ?? 0.5),
+    'coef_epm' => (float)($cfgRow['coef_epm'] ?? 1.0),
+    'max_ads_per_user' => (int)($cfgRow['max_ads_per_user'] ?? 20),
+    'max_bid' => bc_max_bid($tok, $cid),
+  ];
+  $days = min(30, max(1, req_int('days', 7)));
+  $to = gmdate('Y-m-d'); $from = gmdate('Y-m-d', time() - ($days - 1) * 86400);
+  $camp = bc_campaign($tok, $cid);
+  $kadam = bc_countries($tok, $cid, cc_map($db), $camp);
+  $mybid = [];
+  $q = $db->query("SELECT params_json FROM crm_cron_jobs WHERE connector='mybid_revenue_tag' AND is_enabled=1 LIMIT 1");
+  $x = $q ? $q->fetch_row() : null;
+  $p = $x ? json_decode((string)$x[0], true) : [];
+  $tag = MyBidMcp::available() ? MyBidMcp::tagId((string)($p['tag_name'] ?? $domain['domain'])) : null;
+  if ($tag) {
+    $rep = MyBidMcp::reportRange($tag, $from, $to, ['country'], req_int('fresh', 0) === 1);
+    foreach ((array)$rep['rows'] as $r)
+      $mybid[strtoupper((string)($r['country'] ?? ''))] = $r;
+  }
+  $visitors = 0.0;
+  $q = $db->query("SELECT COALESCE(SUM(human),0) FROM (SELECT MAX(CAST(JSON_EXTRACT(meta_json,'$.human') AS DECIMAL(14,2))) human
+                    FROM crm_finance_ticks WHERE domain_id=" . $did . " AND kind='metric' AND connector='vibemetrics_today'
+                      AND ts>='" . $from . " 00:00:00' GROUP BY DATE(ts)) t");
+  if ($q && ($x = $q->fetch_row())) $visitors = (float)$x[0];
+
+  $out = [];
+  foreach ($kadam as $k) {
+    $cc = strtoupper((string)($k['cc'] ?? ''));
+    $mb = $mybid[$cc] ?? [];
+    $s = BuySuggest::make([
+      'money' => (float)($mb['money'] ?? 0),
+      'impressions' => (float)($mb['impressions'] ?? 0),
+      'clicks' => (float)($mb['clicks'] ?? ($k['clicks'] ?? 0)),
+      'visitors' => $visitors,
+    ], $cfg);
+    $out[] = [
+      'cc' => $cc, 'kadam_id' => (int)($k['kid'] ?? 0), 'title' => (string)($k['title'] ?? ''),
+      'clicks' => (float)($k['clicks'] ?? 0), 'spend' => (float)($k['spend'] ?? 0),
+      'current_bid' => $k['bid'] ?? null,
+      'money' => (float)($mb['money'] ?? 0), 'impressions' => (int)($mb['impressions'] ?? 0),
+      'suggested_bid' => $s['suggested_bid'], 'epc' => $s['epc'], 'epm' => $s['epm'],
+      'ads_per_user' => $s['ads_per_user'], 'ads_overload' => $s['ads_overload'],
+    ];
+  }
+  usort($out, static fn($a,$b) => ($b['clicks'] <=> $a['clicks']) ?: ($b['money'] <=> $a['money']));
+  bc_out(['success' => true, 'rows' => array_slice($out, 0, $limit), 'from' => $from, 'to' => $to,
+          'visitors' => $visitors, 'cfg' => $cfg]);
+}
+
 if ($action === 'test_on' || $action === 'test_off') {
   $hours = min(168, max(1, req_int('hours', 24)));
-  $before = $ctl = (new BuyControl($db, $token))->testRow($cid);
+  $before = (new BuyControl($db, $token))->testRow($cid);
+  $criteria = [];
   if ($action === 'test_on') {
-    $st = $db->prepare('INSERT INTO crm_buy_test_mode (campaign_id,domain_id,reason,expires_at,created_by)
-                        VALUES (?,?,?,DATE_ADD(NOW(), INTERVAL ? HOUR),?)
-                        ON DUPLICATE KEY UPDATE expires_at=VALUES(expires_at),reason=VALUES(reason)');
-    $reason = req_str('reason', 'ручной тест из finance');
+    $criteria = [
+      'max_spend' => max(0.01, (float)req_str('max_spend', '0.50')),
+      'min_clicks' => max(1, req_int('min_clicks', 100)),
+      'max_roi_pct' => (float)req_str('max_roi_pct', '-100'),
+      'min_ads_per_user' => max(1, req_int('min_ads_per_user', 1)),
+    ];
+    $st = $db->prepare('INSERT INTO crm_buy_test_mode (campaign_id,domain_id,reason,criteria_json,expires_at,created_by)
+                        VALUES (?,?,?,?,DATE_ADD(NOW(), INTERVAL ? HOUR),?)
+                        ON DUPLICATE KEY UPDATE expires_at=VALUES(expires_at),criteria_json=VALUES(criteria_json),reason=VALUES(reason)');
+    $reason = req_str('reason', 'тест из GEO');
     $who = 'crm:' . (string)($_SERVER['REMOTE_USER'] ?? 'basic-auth');
-    $st->bind_param('iisis', $cid, $did, $reason, $hours, $who);
+    $st->bind_param('iisssis', $cid, $did, $reason, json_encode($criteria, JSON_UNESCAPED_UNICODE), $hours, $who);
   } else {
     $st = $db->prepare('DELETE FROM crm_buy_test_mode WHERE campaign_id=?');
     $st->bind_param('i', $cid);
   }
   $ok = $st->execute();
   bc_audit($db, $action, $did, $cid, (string)$cid, (array)$before,
-           ['test_active' => $action === 'test_on', 'hours' => $hours], $ok, $st->error ?: null);
+           ['test_active' => $action === 'test_on', 'hours' => $hours, 'criteria' => $criteria], $ok, $st->error ?: null);
   bc_out(['success' => $ok, 'test_active' => $action === 'test_on',
           'error' => $ok ? null : $st->error]);
 }
@@ -289,6 +390,68 @@ foreach ((array)(req_str('zones', '') !== '' ? explode(',', req_str('zones', '')
 $bidRaw = req_str('bid', '');
 $lead = 0.01;
 foreach ((array)($camp['bids'] ?? []) as $b) { if (($b['leadCost'] ?? 0) > 0) { $lead = (float)$b['leadCost']; break; } }
+
+if ($action === 'save_algorithm') {
+  $minSpend = max(0.01, min(10.0, (float)req_str('min_spend', '0.20')));
+  $maxLoss  = min(1.0, max(-100.0, (float)req_str('max_loss_pct', '0')));
+  $topN = max(1, min(50, req_int('top_countries_limit', 10)));
+  $cpc = max(0.01, min(1.0, (float)req_str('coef_cpc', '0.5')));
+  $epmK = max(0.01, min(10.0, (float)req_str('coef_epm', '1')));
+  $ads = max(1, min(10000, req_int('max_ads_per_user', 20)));
+  $retest = req_int('retest_enabled', 1) === 1 ? 1 : 0;
+  $st = $db->prepare('INSERT INTO crm_buy_algorithm_settings
+      (campaign_id,domain_id,min_spend,max_loss_pct,retest_enabled,top_countries_limit,coef_cpc,coef_epm,max_ads_per_user,updated_by)
+      VALUES (?,?,?,?,?,?,?,?,?,?)
+      ON DUPLICATE KEY UPDATE min_spend=VALUES(min_spend),max_loss_pct=VALUES(max_loss_pct),
+        retest_enabled=VALUES(retest_enabled),top_countries_limit=VALUES(top_countries_limit),
+        coef_cpc=VALUES(coef_cpc),coef_epm=VALUES(coef_epm),max_ads_per_user=VALUES(max_ads_per_user),
+        updated_at=NOW(),updated_by=VALUES(updated_by)');
+  $who = 'crm:' . (string)($_SERVER['REMOTE_USER'] ?? 'basic-auth');
+  $st->bind_param('iiddiiiiis', $cid, $did, $minSpend, $maxLoss, $retest, $topN, $cpc, $epmK, $ads, $who);
+  $ok = $st->execute();
+  bc_audit($db, 'save_algorithm', $did, $cid, (string)$cid, [],
+    ['min_spend'=>$minSpend,'max_loss_pct'=>$maxLoss,'coef_cpc'=>$cpc,'coef_epm'=>$epmK], $ok, $st->error ?: null);
+  bc_out(['success'=>$ok, 'error'=>$ok?null:$st->error]);
+}
+
+if ($action === 'apply_bids') {
+  $bidsIn = json_decode(req_str('bids', ''), true);
+  if (!is_array($bidsIn) || !$bidsIn) bc_out(['success'=>false,'error'=>'пустой список ставок'],400);
+  $lead = 0.01;
+  foreach ((array)($camp['bids'] ?? []) as $b) if (($b['leadCost'] ?? 0)>0) { $lead=(float)$b['leadCost']; break; }
+  $byKid = [];
+  foreach ($bidsIn as $b) {
+    $kid=(int)($b['kid'] ?? 0); $bid=(float)($b['bid'] ?? 0);
+    if ($kid<=0 || $bid < 0.0001 || $bid > 0.0215) bc_out(['success'=>false,'error'=>'некорректная ставка/страна'],400);
+    $byKid[$kid]=$bid;
+  }
+  $newBids=[]; $seen=[];
+  foreach ((array)($camp['bids'] ?? []) as $b) {
+    $keep=[]; $pickByBid=[];
+    foreach ((array)($b['countries'] ?? []) as $kid0) {
+      $kid0=(int)$kid0; $seen[$kid0]=true;
+      if (isset($byKid[$kid0])) $pickByBid[(string)$byKid[$kid0]][] = $kid0;
+      else $keep[]=$kid0;
+    }
+    if ($keep) $newBids[]=['bid'=>(float)($b['bid'] ?? 0),'leadCost'=>(float)($b['leadCost'] ?? $lead),'countries'=>$keep];
+    foreach ($pickByBid as $bidVal=>$kids)
+      $newBids[]=['bid'=>(float)$bidVal,'leadCost'=>(float)($b['leadCost'] ?? $lead),'countries'=>array_values($kids)];
+  }
+  $extra=[];
+  foreach ($byKid as $kid=>$bid) if (!isset($seen[$kid])) $extra[(string)$bid][] = $kid;
+  foreach ($extra as $bidVal=>$kids)
+    $newBids[]=['bid'=>(float)$bidVal,'leadCost'=>$lead,'countries'=>array_values($kids)];
+  if (!$newBids) bc_out(['success'=>false,'error'=>'не удалось собрать bids'],400);
+
+  $bak = bc_backup($cid, $camp);
+  $res = bc_full_update($token, $cid, $camp, $newBids);
+  bc_audit($db, 'apply_bids', $did, $cid, implode(',', array_keys($byKid)),
+    ['bids'=>$camp['bids'] ?? []], ['bids'=>$newBids,'backup'=>$bak],
+    $res['ok'], $res['msg'] ?? null);
+  bc_out(['success'=>$res['ok'],'error'=>$res['ok']?null:($res['msg']??null),
+          'backup'=>$bak,'status'=>$res['status']??null,'readback'=>$res['readback']??null],
+          $res['ok']?200:422);
+}
 
 if ($action === 'set_bid' || $action === 'only_us' || $action === 'disable_countries') {
   if ($action === 'only_us') $nations = [34]; // US из fapacrm.kadam_geolist

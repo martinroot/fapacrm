@@ -95,17 +95,55 @@ def set_status(token, cid, status):
     return ok, 'readback status=%d' % rb['status']
 
 
-def eligible(clicks, spend, rev, test_mode=False):
-    """Pure rule: spend>=0.20 and ROI<0; never auto-pause a campaign in test mode."""
-    if test_mode:
+def test_row(cid):
+    """Активная тест-запись с критериями (или None)."""
+    r = subprocess.run(['mysql', '--protocol=socket', '-N', '-B', '-e',
+                        "SELECT COALESCE(criteria_json,'{}'), expires_at FROM fapacrm.crm_buy_test_mode "
+                        "WHERE campaign_id=" + str(int(cid)) + " AND expires_at > NOW() LIMIT 1"],
+                       capture_output=True, text=True, timeout=10)
+    if r.returncode != 0 or not r.stdout.strip():
+        return None
+    crit_json, exp = r.stdout.strip().split('\t', 1)
+    try:
+        crit = json.loads(crit_json or '{}')
+    except Exception:
+        crit = {}
+    return {'criteria': crit if isinstance(crit, dict) else {}, 'expires_at': exp}
+
+
+def test_expired(t, spend, clicks):
+    """Критерий теста выполнен — можно снимать флаг и применять обычное правило."""
+    if not t:
         return False
-    return spend >= MIN_SPEND_OFF and (rev - spend) / spend < TODAY_OFF_ROI
+    c = t['criteria']
+    if float(c.get('max_spend') or 0) > 0 and spend >= float(c['max_spend']):
+        return True
+    if int(c.get('min_clicks') or 0) > 0 and clicks >= int(c['min_clicks']):
+        return True
+    return False
 
 
-def test_mode_active(cid):
-    q = ("SELECT 1 FROM fapacrm.crm_buy_test_mode "
-         "WHERE campaign_id=" + str(int(cid)) + " AND expires_at > NOW() LIMIT 1")
-    return sql(q) == '1'
+def algorithm_settings(cid):
+    r = subprocess.run(['mysql', '--protocol=socket', '-N', '-B', '-e',
+                        "SELECT min_spend,max_loss_pct,retest_enabled FROM fapacrm.crm_buy_algorithm_settings "
+                        "WHERE campaign_id=" + str(int(cid)) + " LIMIT 1"],
+                       capture_output=True, text=True, timeout=10)
+    if r.returncode == 0 and r.stdout.strip():
+        a = r.stdout.strip().split('\t')
+        return float(a[0]), float(a[1]), int(a[2]) == 1
+    return MIN_SPEND_OFF, TODAY_OFF_ROI * 100, True
+
+
+def eligible(clicks, spend, rev, test_mode=None, now_spend=0.0,
+             min_spend=None, max_loss_pct=None):
+    """Pure rule: test_mode (пока не выполнены критерии)-blocks; затем spend>=min и ROI<max_loss."""
+    if test_mode and not test_expired(test_mode, now_spend, clicks):
+        return False
+    if spend <= 0 or min_spend is None:
+        min_spend = MIN_SPEND_OFF
+    if max_loss_pct is None:
+        max_loss_pct = TODAY_OFF_ROI * 100
+    return spend >= min_spend and (rev - spend) / spend * 100 < max_loss_pct
 
 
 def self_test():
@@ -114,8 +152,11 @@ def self_test():
     assert not eligible(1, 0.20, 0.20), 'zero ROI not off'
     assert not eligible(1, 0.20, 0.21), 'profit not off'
     assert not eligible(1, 0.0, 0.0), 'no division by zero'
-    assert not eligible(1, 0.20, 0.10, test_mode=True), 'test mode blocks auto-pause'
-    print('PASS guard v1 rule: spend>=0.2, ROI<0 strict, test_mode respected')
+    t = {'expires_at': '2099-01-01 00:00:00', 'criteria': {'max_spend': 0.4, 'min_clicks': 0}}
+    assert not eligible(5, 0.20, 0.10, test_mode=t, now_spend=0.2), 'test still active'
+    assert eligible(5, 0.20, 0.10, test_mode=t, now_spend=0.5), 'test spend criterion met'
+    assert eligible(1, 0.50, 0.45, min_spend=0.4, max_loss_pct=-20), 'custom thresholds'
+    print('PASS guard v1 rule: spend>0.2, ROI<0, test criteria, custom thresholds')
 
 
 def main():
@@ -193,18 +234,27 @@ def main():
         if st in MODERATION_STATUS:
             log('%s: moderation status=%d; skip' % (cid, st))
             continue
-        if st in ACTIVE_STATUS and test_mode_active(cid):
-            log('%s: SKIP PAUSE — test_mode active' % cid)
-            continue
         spend = spend_today(token, cid, day)
         rv = rev.get(reg[cid], 0.0)
         s = state.get(cid, {})
         base = float(s.get('resume_spend') or 0) if (
             s.get('manual_resume') and s.get('resume_day') == day) else 0.0
         fresh = max(0.0, spend - base)
-        if st in ACTIVE_STATUS and eligible(1, fresh, rv):
-            what = 'OFF spend=%.4f (+%.4f since resume) rev=%.4f roi=%.2f' % (
-                spend, fresh, rv, (rv - fresh) / fresh if fresh > 0 else 0)
+        trow = test_row(cid)
+        if trow and test_expired(trow, fresh, int(c.get('views', 0))):
+            log('%s: TEST CRITERION MET — clearing test flag' % cid)
+            subprocess.run(['mysql', '--protocol=socket', '-e',
+                            "DELETE FROM fapacrm.crm_buy_test_mode WHERE campaign_id=" + str(int(cid))],
+                           capture_output=True, text=True)
+            trow = None
+        min_spend, max_loss, retest_enabled = algorithm_settings(cid)
+        if st in ACTIVE_STATUS and trow:
+            log('%s: SKIP PAUSE — test_mode active (criteria %s)' % (cid, trow['criteria']))
+            continue
+        if st in ACTIVE_STATUS and eligible(int(c.get('views', 0)), fresh, rv,
+                                            min_spend=min_spend, max_loss_pct=max_loss):
+            what = 'OFF spend=%.4f (+%.4f since resume) rev=%.4f roi=%.2f min=%.2f loss=%.1f%%' % (
+                spend, fresh, rv, (rv - fresh) / fresh * 100 if fresh > 0 else 0, min_spend, max_loss)
             if dry:
                 log('DRY %s %s' % (cid, what))
                 continue
@@ -217,7 +267,7 @@ def main():
                 log('%s: PAUSED %s %s' % (cid, what, detail))
             else:
                 log('%s: OFF FAILED %s' % (cid, detail))
-        elif st in PAUSED_STATUS and s.get('off_day') and s['off_day'] != day:
+        elif st in PAUSED_STATUS and retest_enabled and s.get('off_day') and s['off_day'] != day:
             if dry:
                 log('DRY %s RETEST off_day=%s' % (cid, s['off_day']))
                 continue
