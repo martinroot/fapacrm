@@ -937,11 +937,18 @@ $total_avg_t  = ($total_visits > 0) ? ($total_time_w / $total_visits) : 0.0;
 $total_kc     = ($total_visits > 0) ? ($total_clicks / $total_visits) : 0.0;
 $total_v2k    = ($total_visits > 0) ? ($total_visits / 2000.0 * 100.0) : 0.0;
 
-echo '<table><caption id="buyCaption" class="small-muted text-start" style="caption-side:top">Закуп: загрузка…</caption>';
+echo '<style>'
+   . '.fin-compact th,.fin-compact td{padding:2px 5px!important;font-size:11px;line-height:1.15;white-space:nowrap;vertical-align:middle}'
+   . '.fin-compact th{font-size:10px}.fin-compact .small-muted{font-size:10px}'
+   . '.fin-compact .status-badge{font-size:10px;padding:0 4px}'
+   . '.fin-compact .mini{padding:0 4px;font-size:10px;line-height:15px;border:1px solid #bbb;border-radius:3px;text-decoration:none;background:#fff;color:#235}'
+   . '.fin-compact .mini:hover{background:#e8f0ff}'
+   . '</style>';
+echo '<table class="fin-compact"><caption id="buyCaption" class="small-muted text-start" style="caption-side:top">Закуп: загрузка…</caption>';
 echo '<tr>
   <th>Topic</th>
   <th class="compact" title="Открыть сайт в новой вкладке">Site</th>
-  <th>Закуп: статус / управление</th>
+  <th title="Статус Kadam и управление РК">Закуп</th>
   <th>Вердикт</th>
   <th>Spend<br>сеткa</th>
   <th>Rev<br>сеткa</th>
@@ -996,15 +1003,14 @@ if (!isset($geoIdByTopic)) {
 $geoDid = (int)($r['domain_id'] ?? 0);
 if ($geoDid <= 0) $geoDid = $geoIdByTopic[strtolower((string)($r['topic'] ?? ''))] ?? 0;
 $geoBtn = $geoDid > 0
-  ? '<a class="btn btn-sm btn-outline-primary" target="_blank" rel="noopener noreferrer"'
+  ? '<a class="mini" target="_blank" rel="noopener noreferrer"'
     . ' href="menu.php?page=finance_geo&domain_id=' . $geoDid . '"'
-    . ' title="GEO: Kadam + наши клики + ставки по странам">GEO ↗</a>'
+    . ' title="GEO: Kadam + наши клики + ставки по странам">GEO</a>'
   : '';
-  $siteBtn = '<a class="btn" style="font-size:11px;padding:1px 6px;line-height:1.2;text-decoration:none"'
-    . ' target="_blank" rel="noopener noreferrer" href="https://'.h($r['topic']).'/"'
-    . ' title="Открыть https://'.h($r['topic']).'/ в новой вкладке">↗</a>';
-  $blBtn  = '<a class="btn" target="_blank" href="https://'.h($r['topic']).'/cmd/menu.php?page=publishers">BL</a>';
-  $predBtn = '<a class="btn" href="menu.php?page=ltv_predict&domain='.h($r['topic']).'" title="LTV разгон предикт">🚀 LTV</a>';
+  $siteBtn = '<a class="mini" target="_blank" rel="noopener noreferrer" href="https://'.h($r['topic']).'/"'
+    . ' title="Открыть сайт">↗</a>';
+  $blBtn  = '<a class="mini" target="_blank" href="https://'.h($r['topic']).'/cmd/menu.php?page=publishers" title="Блеклист паблишеров">BL</a>';
+  $predBtn = ''; // LTV-предикт убран из строки: дублирует навигацию и раздувает ячейку
 
   $clicks = (float)$r['clicks'];
   $clicksBadge = ($clicks > 0)
@@ -1046,12 +1052,11 @@ $geoBtn = $geoDid > 0
   $buyCid = (int)($r['campaign_id'] ?? 0);
   $buyDid = (int)($r['did'] ?? 0);
   echo '<td class="center">'
-     . '<span class="status-badge status-work" data-buy-status title="загрузка…">…</span>'
-     . '<div class="btn-group btn-group-sm mt-1" role="group">'
-     . '<button class="btn btn-outline-success" title="Активировать РК" onclick="buyAct(\'campaign_activate\',' . $buyCid . ',' . $buyDid . ')">▶</button>'
-     . '<button class="btn btn-outline-danger" title="Пауза РК" onclick="buyAct(\'campaign_pause\',' . $buyCid . ',' . $buyDid . ')">⏸</button>'
-     . '<button class="btn btn-outline-info" title="Тестовый режим 24ч" onclick="buyAct(\'test_on\',' . $buyCid . ',' . $buyDid . ')">🧪</button>'
-     . '</div><div class="small-muted" data-buy-guard></div></td>';
+     . '<span class="status-badge status-work" data-buy-status title="загрузка…">…</span> '
+     . '<a class="mini" href="#" title="Активировать РК" onclick="buyAct(\'campaign_activate\',' . $buyCid . ',' . $buyDid . ');return false">▶</a>'
+     . '<a class="mini" href="#" title="Пауза РК" onclick="buyAct(\'campaign_pause\',' . $buyCid . ',' . $buyDid . ');return false">⏸</a>'
+     . '<a class="mini" href="#" title="Тест 24ч" onclick="buyAct(\'test_on\',' . $buyCid . ',' . $buyDid . ');return false">🧪</a>'
+     . '</td>';
 
   /* Вердикт по деньгам за сегодня.
      test  — пролив меньше 0.05, судить не о чем: на копейках любая случайность
@@ -1195,10 +1200,10 @@ async function buyLoad() {
       el.textContent = row.status_label;
       el.className = 'status-badge ' + ((row.status === 10 || row.status === 1) ? 'status-work' : 'status-stop');
       el.title = row.api_ok ? ('лимит $' + (row.day_limit ?? '?') + ' · CID ' + row.cid) : 'Kadam API недоступен';
-      const guard = tr.querySelector('[data-buy-guard]');
-      if (guard) guard.textContent = row.test_active ? '🧪 тест до ' + String(row.test_expires_at).slice(5, 16)
-        : (row.guard && row.guard.off_day ? 'гард off ' + row.guard.off_day : '');
-      const tb = tr.querySelector('button[onclick*="test_on"],button[onclick*="test_off"]');
+      const guard = row.test_active ? '🧪 тест до ' + String(row.test_expires_at).slice(5, 16)
+        : (!row.api_ok ? 'API недоступен' : (row.guard && row.guard.off_day ? 'гард off ' + row.guard.off_day : ''));
+      if (guard) el.title += ' · ' + guard;
+      const tb = tr.querySelector('a[onclick*="test_on"],a[onclick*="test_off"]');
       if (tb && row.test_active) {
         tb.textContent = '✕ тест';
         tb.title = 'Снять тестовый режим';
