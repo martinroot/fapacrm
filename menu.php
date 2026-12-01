@@ -46,6 +46,7 @@ $pages = [
   'cron_jobs'       => __DIR__ . '/pages/cron_jobs.php',
   'finance'         => __DIR__ . '/pages/finance.php',
   'finance_geo'     => __DIR__ . '/pages/finance_geo.php',
+  'finance_publishers' => __DIR__ . '/pages/finance_publishers.php',
   'ltv_predict'     => __DIR__ . '/pages/ltv_predict.php',
   'daily'           => __DIR__ . '/pages/daily.php',
   'hourly'          => __DIR__ . '/pages/hourly.php',
@@ -110,6 +111,7 @@ if (!isset($pages[$page])) $page = 'dashboard';
               'traffic_live'  => '⚡ Траф/мин',
               'revenue'       => '📈 Ревенью лайв',
               'geo'           => '🌍 По гео',
+              'finance_publishers' => '🎯 Паблишеры',
             ],
             'Управление' => [
               'domains'       => '🌐 Домены чеклист',

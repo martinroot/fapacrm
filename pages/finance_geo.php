@@ -313,6 +313,7 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
       <button id="gcAccountBtn" class="btn btn-sm btn-outline-dark" onclick="geoToggleAccount()">🌐 Весь аккаунт</button>
       <label class="small text-secondary align-self-center mb-0">EPM &gt;</label>
       <input id="gcMinEpm" class="form-control form-control-sm" style="width:85px" value="0" title="только строки с EPM больше порога; 0 = без фильтра" onchange="geoRefresh(1)">
+      <a class="btn btn-sm btn-outline-dark" href="menu.php?page=finance_publishers&domain_id=<?= (int)$domainId ?>">🎯 Паблишеры ↗</a>
       <span id="gcMode" class="small text-secondary align-self-center"></span>
       <a class="btn btn-sm btn-outline-dark" href="menu.php?page=manual_bids">✍️ Ручные ставки</a>
     </div>
@@ -366,11 +367,6 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
 <ul class="nav nav-tabs mb-3" role="tablist">
   <li class="nav-item" role="presentation">
     <button class="nav-link active" data-bs-toggle="tab" data-bs-target="#tabCountries" type="button">Страны</button>
-  </li>
-  <li class="nav-item" role="presentation">
-    <button class="nav-link" data-bs-toggle="tab" data-bs-target="#tabPublishers" type="button">
-      Паблишеры <span class="badge text-bg-secondary"><?= (int)$siteTotal ?></span>
-    </button>
   </li>
 </ul>
 <div class="tab-content" id="geoTabs">
@@ -452,59 +448,7 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
 </div><!-- /table-responsive -->
 </div><!-- /tabCountries -->
 
-<div class="tab-pane fade" id="tabPublishers" role="tabpanel">
-  <div class="alert alert-light border small">
-    <b>Метрики паблишера:</b> Kadam — показы/клики/расход/ROI/CPM и статус BL; наши клики — <code>c1 = site_id</code>, доля кликов с JS и доход по ним.
-    Глубина: <b><?= $vmDepth !== null ? (int)$vmDepth . '%' : 'н/д' ?></b> — это значение VibeMetrics по всему домену; связи паблишер↔сессия нет, поэтому в строках указано то же доменное значение.
-  </div>
-  <div class="table-responsive">
-  <table class="table table-sm table-striped table-hover align-middle">
-    <thead class="table-light"><tr>
-      <th>macrosId (site)</th><th>BL</th><th>Показы</th><th>Клики Kadam</th><th>Расход</th>
-      <th>ROI</th><th>CPM</th><th>Наши клики</th><th title="доля кликов, где сработал JS">JS %</th>
-      <th>Наш расход</th><th>Наш доход</th><th>Глубина</th><th>10s+</th>
-      <th title="просмотров на уникального юзера входной страницы">Views/user</th>
-      <th title="доход домена, распределённый пропорционально кликам паблишера, минус расход Kadam">≈Profit</th>
-      <th>≈ROI</th><th>Ставка</th>
-    </tr></thead>
-    <tbody>
-    <?php $sumSiteClicks = array_sum(array_column($siteRows, 'clicks'));
-      $pubClickTotal = max(1, array_sum(array_column($pubOur, 'clicks'))); ?>
-    <?php if (!$siteRows): ?><tr><td colspan="17" class="text-center text-secondary">Нет данных /stats/sites</td></tr><?php endif; ?>
-    <?php foreach ($siteRows as $s):
-      $o = $pubOur[$s['zone']] ?? null;
-      $land = $landBySite[$s['zone']] ?? null;
-      $pubRev = ($o && (float)($o['rev'] ?? 0) > 0)
-        ? (float)$o['rev']
-        : ($o ? $domainRev * (int)$o['clicks'] / $pubClickTotal : 0.0);
-      $approxRev = $pubRev > 0 ? $pubRev : ($sumSiteClicks > 0 ? $domainRev * $s['clicks'] / $sumSiteClicks : 0.0);
-      $pProfit = $approxRev - $s['spend'];
-      $pRoi = $s['spend'] > 0 ? $pProfit / $s['spend'] * 100 : null;
-    ?>
-      <tr>
-        <td><code><?= fg_h($s['zone']) ?></code></td>
-        <td><?= $s['bl'] ? fg_badge('BL', 'danger') : '—' ?></td>
-        <td><?= fg_num($s['views'], 0) ?></td>
-        <td><?= fg_num($s['clicks'], 0) ?></td>
-        <td>$<?= fg_num($s['spend'], 4) ?></td>
-        <td style="color:<?= $s['roi'] < 0 ? '#b00' : '#080' ?>"><?= fg_num($s['roi'], 1) ?>%</td>
-        <td>$<?= fg_num($s['cpm'], 4) ?></td>
-        <td><?= $o ? (int)$o['clicks'] : '—' ?></td>
-        <td style="color:<?= $o && $o['js_pct'] == 0 ? '#b00' : '#080' ?>"><?= $o ? fg_num($o['js_pct'], 1) . '%' : '—' ?></td>
-        <td><?= $o ? '$' . fg_num($o['cost'], 4) : '—' ?></td>
-        <td title="<?= ($o && (float)($o['rev'] ?? 0) > 0) ? 'доход из кликов' : 'оценка: доход домена по доле кликов паблишера' ?>"><?= $o && $pubRev > 0 ? ((($o['rev'] ?? 0) > 0) ? '' : '~') . '$' . fg_num($pubRev, 4) : '—' ?></td>
-        <td title="глубина VibeMetrics по домену, не по паблишеру"><?= $vmDepth !== null ? (int)$vmDepth . '%' : 'н/д' ?></td>
-        <td><?= $land ? (int)$land['w10'] : '—' ?></td>
-        <td><?= $land && $land['users'] > 0 ? fg_num($land['views'] / $land['users'], 1) : '—' ?></td>
-        <td style="color:<?= $pProfit < 0 ? '#b00' : '#080' ?>"><?= $pProfit < 0 ? '−' : '' ?>$<?= fg_num(abs($pProfit), 4) ?></td>
-        <td style="color:<?= $pRoi !== null && $pRoi < 0 ? '#b00' : '#080' ?>"><?= $pRoi === null ? '—' : fg_num($pRoi, 1) . '%' ?></td>
-        <td><?= $s['bid'] !== null ? '$' . fg_num((float)$s['bid'], 6) : '—' ?></td>
-      </tr>
-    <?php endforeach; ?>
-    </tbody>
-  </table>
-  </div>
-</div>
+
 </div><!-- /tab-content -->
 
 <?php if ($cloneClickErr): ?>

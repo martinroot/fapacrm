@@ -4,6 +4,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/lib/BuyControl.php';
 require_once __DIR__ . '/lib/BuySuggest.php';
+require_once __DIR__ . '/lib/PublisherFilter.php';
 header('Content-Type: application/json; charset=utf-8');
 
 csrf_check();
@@ -210,7 +211,7 @@ $db = db_connect();
 $action = req_str('action', 'status');
 $did = req_int('domain_id', 0);
 // list/log работают без domain_id; test/algorithm не требуют чтения Kadam.
-if (!in_array($action, ['list', 'log', 'account_geo'], true)) {
+if (!in_array($action, ['list', 'log', 'account_geo', 'publisher_filter_get'], true)) {
   $domain = bc_domain($db, $did);
   $cid = $domain['cid'];
   $noKadamRead = in_array($action, ['test_on', 'test_off', 'save_algorithm'], true);
@@ -363,6 +364,13 @@ if ($action === 'account_geo') {
           'cached' => (bool)$mb['cached']]);
 }
 
+if ($action === 'publisher_filter_get') {
+  $did = req_int('domain_id', 0);
+  $q = $db->query('SELECT * FROM crm_publisher_filter WHERE domain_id=' . $did . ' LIMIT 1');
+  $data = ($q && ($x = $q->fetch_assoc())) ? $x : PublisherFilter::defaults();
+  bc_out(['success' => true, 'data' => $data, 'csrf' => csrf_token()]);
+}
+
 if ($action === 'algorithm') {
   $domain = bc_domain($db, req_int('domain_id', 0));
   $q = $db->query('SELECT * FROM crm_buy_algorithm_settings WHERE campaign_id=' . (int)$domain['cid'] . ' LIMIT 1');
@@ -498,6 +506,39 @@ foreach ((array)(req_str('zones', '') !== '' ? explode(',', req_str('zones', '')
 $bidRaw = req_str('bid', '');
 $lead = 0.01;
 foreach ((array)($camp['bids'] ?? []) as $b) { if (($b['leadCost'] ?? 0) > 0) { $lead = (float)$b['leadCost']; break; } }
+
+if ($action === 'publisher_filter_save') {
+  $numOrNull = static function ($v) {
+    $s = trim((string)$v);
+    return $s === '' ? null : (float)$s;
+  };
+  $minClicks = max(0, req_int('min_clicks', 0));
+  $maxRoi = $numOrNull(req_str('max_roi_pct', ''));
+  $minJs = $numOrNull(req_str('min_js_pct', ''));
+  $minW10 = $numOrNull(req_str('min_watch10', ''));
+  $minVU = $numOrNull(req_str('min_views_user', ''));
+  $bl = req_int('blacklist_only', 0) === 1 ? 1 : 0;
+  $hide = req_int('hide_failing', 0) === 1 ? 1 : 0;
+  $st = $db->prepare('INSERT INTO crm_publisher_filter
+      (domain_id,min_clicks,max_roi_pct,min_js_pct,min_watch10,min_views_user,blacklist_only,hide_failing,updated_by)
+      VALUES (?,?,?,?,?,?,?,?,?)
+      ON DUPLICATE KEY UPDATE min_clicks=VALUES(min_clicks),max_roi_pct=VALUES(max_roi_pct),
+        min_js_pct=VALUES(min_js_pct),min_watch10=VALUES(min_watch10),min_views_user=VALUES(min_views_user),
+        blacklist_only=VALUES(blacklist_only),hide_failing=VALUES(hide_failing),
+        updated_at=NOW(),updated_by=VALUES(updated_by)');
+  if (!$st) bc_out(['success'=>false,'error'=>'prepare failed'],500);
+  $who = 'crm:' . (string)($_SERVER['REMOTE_USER'] ?? 'basic-auth');
+  $mr = $maxRoi === null ? '' : (string)$maxRoi;
+  $mj = $minJs === null ? '' : (string)$minJs;
+  $mw = $minW10 === null ? '' : (string)$minW10;
+  $mv = $minVU === null ? '' : (string)$minVU;
+  $st->bind_param('iissssiis', $did, $minClicks, $mr, $mj, $mw, $mv, $bl, $hide, $who);
+  $ok = $st->execute();
+  bc_audit($db, 'publisher_filter_save', $did, $did, (string)$did, [],
+    ['min_clicks'=>$minClicks,'max_roi_pct'=>$maxRoi,'min_js_pct'=>$minJs,
+     'min_watch10'=>$minW10,'min_views_user'=>$minVU,'blacklist_only'=>$bl,'hide_failing'=>$hide], $ok);
+  bc_out(['success'=>$ok, 'error'=>$ok?null:$st->error]);
+}
 
 if ($action === 'save_algorithm') {
   $vals = [
