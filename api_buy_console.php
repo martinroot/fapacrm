@@ -37,7 +37,7 @@ function bc_save_algorithm(mysqli $db, int $cid, int $did, array $v): bool
         updated_at=NOW(),updated_by=VALUES(updated_by)');
   if (!$st) return false;
   $who = 'crm:' . (string)($_SERVER['REMOTE_USER'] ?? 'basic-auth');
-  $st->bind_param('iiddiiiiis', $cid, $did, $minSpend, $maxLoss, $retest, $topN, $cpc, $epmK, $ads, $who);
+  $st->bind_param('iiddiiddis', $cid, $did, $minSpend, $maxLoss, $retest, $topN, $cpc, $epmK, $ads, $who);
   return $st->execute();
 }
 
@@ -82,12 +82,22 @@ function bc_max_bid(string $token, int $cid): float
 
 function bc_any_token(mysqli $db): string
 {
+  $probe = 0;
+  $q0 = $db->query('SELECT campaign_id FROM crm_buy_campaigns WHERE is_enabled=1 ORDER BY domain_id LIMIT 1');
+  if ($q0 && ($x0 = $q0->fetch_row())) $probe = (int)$x0[0];
+  $first = '';
   $q = $db->query("SELECT params_json FROM crm_cron_jobs WHERE connector='kadam_cost_v1' AND is_enabled=1 ORDER BY updated_at DESC LIMIT 20");
   while ($q && ($x = $q->fetch_row())) {
     $p = json_decode((string)$x[0], true);
     $t = (string)($p['bearer'] ?? ($p['api_key'] ?? ''));
-    if ($t !== '') return $t;
+    if ($t === '') continue;
+    if ($first === '') $first = $t;
+    if ($probe > 0) {
+      $r = bc_req('GET', '/campaigns/' . $probe, $t);
+      if (!empty($r['json']['success']) && (int)($r['json']['data']['id'] ?? 0) === $probe) return $t;
+    }
   }
+  if ($first !== '') return $first;
   bc_out(['success' => false, 'error' => 'нет рабочего bearer Kadam'], 500);
 }
 
