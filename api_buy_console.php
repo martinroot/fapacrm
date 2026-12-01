@@ -355,7 +355,7 @@ if ($action === 'account_geo') {
   $rows = BuySuggest::accountRows($rows, $minEpm);
 
   bc_out(['success' => true, 'from' => $from, 'to' => $to, 'days' => $days,
-          'min_epm' => $minEpm,
+          'min_epm' => $minEpm, 'csrf' => csrf_token(),
           'campaigns' => count($ids), 'kadam' => $kadam, 'rows' => $rows,
           'countries' => BuySuggest::countryRows($rows),
           'daily' => BuySuggest::dailyRows($rows),
@@ -511,7 +511,7 @@ if ($action === 'save_algorithm') {
   bc_out(['success'=>$ok, 'error'=>$ok?null:'не удалось сохранить настройки']);
 }
 
-if ($action === 'apply_account_geo') {
+if ($action === 'apply_manual_bids') {
   $targetCid = req_int('campaign_id', 0);
   $geosIn = json_decode(req_str('geos', ''), true);
   if ($targetCid <= 0 || !is_array($geosIn) || !$geosIn) bc_out(['success'=>false,'error'=>'нужна РК и список гео'],400);
@@ -524,56 +524,35 @@ if ($action === 'apply_account_geo') {
   $camp = bc_campaign($tok, $targetCid);
   $lead = 0.01;
   foreach ((array)($camp['bids'] ?? []) as $b) if (($b['leadCost'] ?? 0)>0) { $lead=(float)$b['leadCost']; break; }
-  $maxBid = bc_max_bid($tok, $targetCid);
-  $minCpc = max(0.0001, min(10.0, (float)req_str('min_cpc', '0.0001')));
-  $maxCpc = max($minCpc, min(10.0, (float)req_str('max_cpc', '0.0002')));
-  $outOfRange = [];
+
+  $manual = BuySuggest::manualBidGroups($geosIn, bc_max_bid($tok, $targetCid));
+  if (!$manual['groups']) bc_out(['success'=>false,'error'=>'нет CPC > 0 — ничего не сохранено','skipped'=>$manual['skipped']],400);
 
   $ccs = [];
-  foreach ($geosIn as $g) {
-    $cc = strtoupper((string)($g['cc'] ?? ''));
-    if (preg_match('/^[A-Z]{2}$/', $cc)) $ccs[$cc] = true;
-  }
-  if (!$ccs) bc_out(['success'=>false,'error'=>'нет корректных ISO-кодов'],400);
+  foreach ($manual['groups'] as $kids) foreach ($kids as $cc) $ccs[$cc] = true;
   $in = implode(',', array_map(static function($c) use ($db){ return "'" . $db->real_escape_string($c) . "'"; }, array_keys($ccs)));
   $ccToId = [];
   $q = $db->query("SELECT kadam_id, cc FROM fapacrm.kadam_geolist WHERE cc IN ($in) AND kadam_id>0");
   while ($q && ($x = $q->fetch_assoc())) $ccToId[strtoupper((string)$x['cc'])] = (int)$x['kadam_id'];
-
-  $groups = []; $unknown = [];
-  foreach ($geosIn as $g) {
-    $cc = strtoupper((string)($g['cc'] ?? ''));
-    if (!isset($ccToId[$cc])) { $unknown[] = $cc; continue; }
-    // Ставку считаем на сервере из EPC, не доверяем значению из браузера.
-    $bid = BuySuggest::bidFromEpc((float)($g['epc'] ?? 0), $maxBid);
-    if (!BuySuggest::inCpcRange($bid, $minCpc, $maxCpc)) {
-      $outOfRange[] = ['cc' => $cc, 'bid' => $bid];
-      continue;
-    }
-    $groups[(string)$bid][] = $ccToId[$cc];
-  }
-  if (!$groups) bc_out(['success'=>false,'error'=>'ни одного гео в коридоре CPC','unknown'=>$unknown,'out_of_range'=>$outOfRange],400);
+  $unknown = [];
   $newBids = [];
-  foreach ($groups as $bidVal => $kids)
-    $newBids[] = ['bid'=>(float)$bidVal,'leadCost'=>$lead,'countries'=>array_values(array_unique($kids))];
+  foreach ($manual['groups'] as $bidVal => $ccList) {
+    $ids = [];
+    foreach ($ccList as $cc) {
+      if (!isset($ccToId[$cc])) { $unknown[] = $cc; continue; }
+      $ids[] = $ccToId[$cc];
+    }
+    if ($ids) $newBids[] = ['bid'=>(float)$bidVal,'leadCost'=>$lead,'countries'=>array_values(array_unique($ids))];
+  }
+  if (!$newBids) bc_out(['success'=>false,'error'=>'ни одного гео с kadam_id','unknown'=>$unknown],400);
 
-  $settings = [
-    'min_spend' => req_str('min_spend', '0.20'), 'max_loss_pct' => req_str('max_loss_pct', '0'),
-    'top_countries_limit' => req_int('top_countries_limit', 10),
-    'coef_cpc' => req_str('coef_cpc', '0.5'), 'coef_epm' => req_str('coef_epm', '1'),
-    'max_ads_per_user' => req_int('max_ads_per_user', 20), 'retest_enabled' => 1,
-  ];
-  $settingsOk = bc_save_algorithm($db, $targetCid, $targetDid, $settings);
   $bak = bc_backup($targetCid, $camp);
   $res = bc_full_update($tok, $targetCid, $camp, $newBids);
-  bc_audit($db, 'apply_account_geo', $targetDid, $targetCid, implode(',', array_keys($ccs)),
-    ['bids'=>$camp['bids'] ?? []],
-    ['bids'=>$newBids,'backup'=>$bak,'settings'=>$settings,'settings_ok'=>$settingsOk,
-     'cpc_range'=>[$minCpc,$maxCpc],'out_of_range'=>$outOfRange],
+  bc_audit($db, 'apply_manual_bids', $targetDid, $targetCid, implode(',', array_keys($ccs)),
+    ['bids'=>$camp['bids'] ?? []], ['bids'=>$newBids,'backup'=>$bak,'skipped'=>$manual['skipped']],
     $res['ok'], $res['msg'] ?? null);
   bc_out(['success'=>$res['ok'], 'domain'=>(string)$t['domain'], 'campaign_id'=>$targetCid,
-          'geos'=>count($newBids), 'unknown'=>$unknown, 'out_of_range'=>$outOfRange,
-          'cpc_range'=>[$minCpc, $maxCpc], 'settings_ok'=>$settingsOk,
+          'geos'=>count($newBids), 'skipped'=>$manual['skipped'], 'unknown'=>$unknown,
           'backup'=>$bak, 'status'=>$res['status']??null,
           'error'=>$res['ok']?null:($res['msg']??null)], $res['ok']?200:422);
 }

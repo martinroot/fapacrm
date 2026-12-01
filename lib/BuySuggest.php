@@ -101,11 +101,19 @@ final class BuySuggest
     return self::clamp($epc / 2, self::MIN_BID, $maxBid);
   }
 
-  /** Разрешённый коридор CPC при применении ставок (границы включаем). */
-  public static function inCpcRange(float $bid, float $min, float $max): bool
+
+  /** Ручной ввод: CPC=0 означает «не сохранять», остальные клампим и группируем. */
+  public static function manualBidGroups(array $geos, float $maxBid): array
   {
-    if ($min <= 0 || $max <= $min) return false;
-    return $bid >= $min && $bid <= $max;
+    $groups = []; $skipped = [];
+    foreach ($geos as $g) {
+      $cc = strtoupper((string)($g['cc'] ?? ''));
+      $cpc = (float)($g['cpc'] ?? 0);
+      if ($cc === '' || $cpc <= 0) { $skipped[] = ['cc'=>$cc, 'reason'=>'zero_cpc']; continue; }
+      $bid = self::clamp($cpc, self::MIN_BID, $maxBid);
+      $groups[(string)$bid][] = $cc;
+    }
+    return ['groups' => $groups, 'skipped' => $skipped];
   }
 
   public static function clamp(float $v, float $min, float $max): float

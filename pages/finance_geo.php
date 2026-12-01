@@ -44,12 +44,6 @@ function fg_curl_json(string $url, string $token, ?array $body = null): array {
 
 $domainId = req_int('domain_id', 0);
 
-// Список РК для аккаунтного режима: применяем выбранное гео к конкретной кампании.
-$targetCampaigns = [];
-$q = $db->query("SELECT d.id, d.domain, c.campaign_id FROM crm_domains d
-                 JOIN crm_buy_campaigns c ON c.domain_id=d.id AND c.is_enabled=1
-                 ORDER BY d.domain");
-while ($q && ($tc = $q->fetch_assoc())) $targetCampaigns[] = $tc;
 
 $day = gmdate('Y-m-d');
 
@@ -313,34 +307,14 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
           <option value="7" selected>7 дней</option><option value="14">2 недели</option><option value="30">30 дней</option>
         </select>
       </div>
-      <div class="col-auto"><label class="form-label mb-0">коэф. CPC</label><input id="gcCoefCpc" class="form-control form-control-sm" style="width:85px" value="0.5"></div>
-      <div class="col-auto"><label class="form-label mb-0">коэф. EPM</label><input id="gcCoefEpm" class="form-control form-control-sm" style="width:85px" value="1"></div>
-      <div class="col-auto"><label class="form-label mb-0">реклам/юзер</label><input id="gcMaxAds" class="form-control form-control-sm" style="width:95px" value="20"></div>
-      <div class="col-auto"><label class="form-label mb-0">мин. расход $</label><input id="gcMinSpend" class="form-control form-control-sm" style="width:95px" value="0.20"></div>
-      <div class="col-auto"><label class="form-label mb-0">макс. убыток %</label><input id="gcMaxLoss" class="form-control form-control-sm" style="width:100px" value="0"></div>
-      <div class="col-auto"><label class="form-label mb-0">топ стран</label><input id="gcTopN" class="form-control form-control-sm" style="width:80px" value="10"></div>
-    </div>
-    <div class="row g-2 small mt-1">
-      <div class="col-auto"><label class="form-label mb-0">Тест: расход $</label><input id="gcTestSpend" class="form-control form-control-sm" style="width:95px" value="0.50"></div>
-      <div class="col-auto"><label class="form-label mb-0">мин. кликов</label><input id="gcTestClicks" class="form-control form-control-sm" style="width:95px" value="100"></div>
-      <div class="col-auto"><label class="form-label mb-0">порог ROI %</label><input id="gcTestRoi" class="form-control form-control-sm" style="width:95px" value="-100"></div>
-      <div class="col-auto"><label class="form-label mb-0">часов</label><input id="gcTestHours" class="form-control form-control-sm" style="width:75px" value="24"></div>
     </div>
     <div class="mt-2 d-flex flex-wrap gap-1">
       <button class="btn btn-sm btn-outline-primary" onclick="geoRefresh(1)">⟳ Kadam + MyBid</button>
       <button id="gcAccountBtn" class="btn btn-sm btn-outline-dark" onclick="geoToggleAccount()">🌐 Весь аккаунт</button>
       <label class="small text-secondary align-self-center mb-0">EPM &gt;</label>
       <input id="gcMinEpm" class="form-control form-control-sm" style="width:85px" value="0" title="только строки с EPM больше порога; 0 = без фильтра" onchange="geoRefresh(1)">
-      <label class="small text-secondary align-self-center mb-0">CPC &gt;</label>
-      <input id="gcMinCpc" class="form-control form-control-sm" style="width:95px" value="0.0001" title="нижняя граница CPC при применении">
-      <label class="small text-secondary align-self-center mb-0">CPC &lt;</label>
-      <input id="gcMaxCpc" class="form-control form-control-sm" style="width:95px" value="0.0002" title="верхняя граница CPC при применении">
       <span id="gcMode" class="small text-secondary align-self-center"></span>
-      <button class="btn btn-sm btn-outline-info geo-domain-only" onclick="geoApplySettings()">💾 Алгоритм</button>
-      <button class="btn btn-sm btn-warning geo-domain-only" onclick="geoTest('on')">🧪 Тест</button>
-      <button class="btn btn-sm btn-outline-warning geo-domain-only" onclick="geoTest('off')">✕ Снять тест</button>
-      <button class="btn btn-sm btn-success geo-domain-only" onclick="geoApplyBids()">✅ Применить ставки</button>
-      <button class="btn btn-sm btn-outline-success geo-domain-only" onclick="geoAct('campaign_activate')">📤 На модерацию</button>
+      <a class="btn btn-sm btn-outline-dark" href="menu.php?page=manual_bids">✍️ Ручные ставки</a>
     </div>
     <div id="gcMsg" class="mt-2 small"></div>
   </div>
@@ -354,11 +328,11 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
   <div class="table-responsive p-2">
     <table class="table table-sm table-striped mb-0">
       <thead class="table-light"><tr>
-        <th></th><th>Страна</th><th class="text-end">Дни</th><th class="text-end">Клики</th>
+        <th>Страна</th><th class="text-end">Дни</th><th class="text-end">Клики</th>
         <th class="text-end">Показы</th><th class="text-end">Доход $</th>
         <th class="text-end">EPM $</th><th class="text-end">EPC $</th><th class="text-end">Ставка $</th>
       </tr></thead>
-      <tbody id="accCountryBody"><tr><td colspan="9" class="text-center text-secondary">загрузка…</td></tr></tbody>
+      <tbody id="accCountryBody"><tr><td colspan="8" class="text-center text-secondary">загрузка…</td></tr></tbody>
     </table>
   </div>
   <div class="small text-secondary px-2 pb-1"><b>Одна строка на страну с доходом</b> — все дни периода собраны в итог; фильтры по умолчанию выключены. Ставка = EPC/2, минимум $0.0001.</div>
@@ -372,17 +346,7 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
     </div>
   </details>
   <div class="small text-secondary p-2" id="accKadam"></div>
-  <div class="p-2 d-flex flex-wrap align-items-center gap-1" id="accActions">
-    <label class="small mb-0">Применить к РК:</label>
-    <select id="gcTargetCid" class="form-select form-select-sm" style="width:260px">
-      <?php foreach ($targetCampaigns as $tc): ?>
-        <option value="<?= (int)$tc['campaign_id'] ?>"><?= fg_h($tc['domain']) ?> · <?= (int)$tc['campaign_id'] ?></option>
-      <?php endforeach; ?>
-    </select>
-    <button class="btn btn-sm btn-outline-secondary" onclick="accSelectAll(true)">✓ Выделить все</button>
-    <button class="btn btn-sm btn-outline-secondary" onclick="accSelectAll(false)">✗ Снять все</button>
-    <button class="btn btn-sm btn-primary" onclick="accApply()" title="CPC = EPC/2, минимум $0.0001; сохранить алгоритм и отправить на модерацию">✅ Применить + модерация</button>
-  </div>
+
 </div>
 
 <div class="alert alert-light border small" id="geoAlert">
@@ -552,7 +516,7 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
 const GEO_API = 'api_buy_console.php';
 const GEO_DID = <?= (int)$domainId ?>;
 const GEO_CID = <?= (int)$cid ?>;
-let GEO_CSRF = '', GEO_ROWS = [], GEO_ACCOUNT = false;
+let GEO_ROWS = [], GEO_ACCOUNT = false;
 const geoEsc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function geoFetch(url, opts) {
   const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 30000);
@@ -565,19 +529,11 @@ async function geoFetch(url, opts) {
 function geoMsg(text, ok) {
   document.getElementById('gcMsg').innerHTML = '<div class="alert alert-' + (ok ? 'success' : 'danger') + ' py-1">' + geoEsc(text) + '</div>';
 }
-function geoPost(action, extra) {
-  const fd = new FormData();
-  fd.set('action', action); fd.set('domain_id', String(GEO_DID)); fd.set('campaign_id', String(GEO_CID));
-  fd.set('_csrf', GEO_CSRF);
-  Object.entries(extra || {}).forEach(([k,v]) => fd.set(k, String(v)));
-  return geoFetch(GEO_API, {method:'POST', body:fd});
-}
 function geoToggleAccount() {
   GEO_ACCOUNT = !GEO_ACCOUNT;
   document.getElementById('accountGeo').classList.toggle('d-none', !GEO_ACCOUNT);
   document.getElementById('geoTabs').classList.toggle('d-none', GEO_ACCOUNT);
   document.getElementById('geoAlert').classList.toggle('d-none', GEO_ACCOUNT);
-  document.querySelectorAll('.geo-domain-only').forEach(b => { b.disabled = GEO_ACCOUNT; });
   document.getElementById('gcAccountBtn').textContent = GEO_ACCOUNT ? '↩ К домену' : '🌐 Весь аккаунт';
   document.getElementById('gcMode').textContent = GEO_ACCOUNT ? 'аккаунт: все кампании и теги' : '';
   geoRefresh(1);
@@ -588,9 +544,7 @@ async function geoLoadAccount(fresh) {
   if (!r.success) throw new Error(r.error || 'account_geo');
   const countryBody = document.getElementById('accCountryBody');
   countryBody.innerHTML = (r.countries || []).map(x =>
-    '<tr><td><input type="checkbox" class="acc-pick" checked data-cc="' + geoEsc(x.cc) +
-      '" data-epc="' + Number(x.epc || 0) + '" data-bid="' + Number(x.suggested_bid || 0.0001) + '"></td>' +
-    '<td><b>' + geoEsc(x.cc) + '</b></td>' +
+    '<tr><td><b>' + geoEsc(x.cc) + '</b></td>' +
     '<td class="text-end">' + Number(x.days).toFixed(0) + '</td>' +
     '<td class="text-end">' + Number(x.clicks).toFixed(0) + '</td>' +
     '<td class="text-end">' + Number(x.impressions).toFixed(0) + '</td>' +
@@ -598,7 +552,7 @@ async function geoLoadAccount(fresh) {
     '<td class="text-end">' + (x.epm === null ? 'н/д' : '$' + Number(x.epm).toFixed(4)) + '</td>' +
     '<td class="text-end">$' + Number(x.epc).toFixed(6) + '</td>' +
     '<td class="text-end">$' + Number(x.suggested_bid).toFixed(6) + '</td></tr>').join('') ||
-    '<tr><td colspan="9" class="text-center text-secondary">нет данных</td></tr>';
+    '<tr><td colspan="8" class="text-center text-secondary">нет данных</td></tr>';
   const body = document.getElementById('accBody');
   body.innerHTML = (r.rows || []).map(x =>
     '<tr><td>' + geoEsc(x.date) + '</td><td><b>' + geoEsc(x.cc) + '</b></td>' +
@@ -619,13 +573,6 @@ async function geoLoadAccount(fresh) {
 async function geoRefresh(fresh) {
   try {
     if (GEO_ACCOUNT) { await geoLoadAccount(fresh); return; }
-    const alg = await geoFetch(GEO_API + '?action=algorithm&domain_id=' + GEO_DID);
-    if (!alg.success) throw new Error(alg.error || 'algorithm');
-    GEO_CSRF = alg.csrf || GEO_CSRF;
-    const s = alg.data || {};
-    const set = (id, val) => { if (val !== undefined && val !== null && val !== '') document.getElementById(id).value = val; };
-    set('gcCoefCpc', s.coef_cpc); set('gcCoefEpm', s.coef_epm); set('gcMaxAds', s.max_ads_per_user);
-    set('gcMinSpend', s.min_spend); set('gcMaxLoss', s.max_loss_pct); set('gcTopN', s.top_countries_limit);
     const days = document.getElementById('gcDays').value;
     const top = await geoFetch(GEO_API + '?action=top_countries&domain_id=' + GEO_DID + '&days=' + days + '&fresh=' + (fresh ? 1 : 0));
     if (!top.success) throw new Error(top.error || 'top_countries');
@@ -640,83 +587,6 @@ async function geoRefresh(fresh) {
     });
     geoMsg('Загружено стран: ' + GEO_ROWS.length, true);
   } catch (e) { geoMsg('Ошибка загрузки: ' + e.message, false); }
-}
-async function geoApplySettings() {
-  const fd = {
-    min_spend: document.getElementById('gcMinSpend').value,
-    max_loss_pct: document.getElementById('gcMaxLoss').value,
-    top_countries_limit: document.getElementById('gcTopN').value,
-    coef_cpc: document.getElementById('gcCoefCpc').value,
-    coef_epm: document.getElementById('gcCoefEpm').value,
-    max_ads_per_user: document.getElementById('gcMaxAds').value,
-  };
-  try { const r = await geoPost('save_algorithm', fd); geoMsg(r.success ? 'Алгоритм сохранён' : r.error, r.success); }
-  catch (e) { geoMsg(e.message, false); }
-}
-async function geoTest(mode) {
-  if (mode === 'on') {
-    const fd = {
-      hours: document.getElementById('gcTestHours').value,
-      max_spend: document.getElementById('gcTestSpend').value,
-      min_clicks: document.getElementById('gcTestClicks').value,
-      max_roi_pct: document.getElementById('gcTestRoi').value,
-      reason: 'тест из GEO',
-    };
-    try { const r = await geoPost('test_on', fd); geoMsg(r.success ? 'Тест включён' : r.error, r.success); }
-    catch (e) { geoMsg(e.message, false); }
-  } else {
-    try { const r = await geoPost('test_off', {}); geoMsg(r.success ? 'Тест снят' : r.error, r.success); }
-    catch (e) { geoMsg(e.message, false); }
-  }
-}
-
-function accSelectAll(on) {
-  document.querySelectorAll('.acc-pick').forEach(el => { el.checked = !!on; });
-}
-async function accApply() {
-  const picks = [...document.querySelectorAll('.acc-pick:checked')].map(el => ({
-    cc: el.dataset.cc, epc: Number(el.dataset.epc || 0)
-  }));
-  if (!picks.length) { geoMsg('Выбери хотя бы одно гео', false); return; }
-  const cid = document.getElementById('gcTargetCid').value;
-  if (!cid || !confirm('Применить ' + picks.length + ' гео к РК ' + cid + '? Ставка = EPC/2, минимум $0.0001. Будет сохранён алгоритм и отправка на модерацию.')) return;
-  const extra = {
-    campaign_id: cid,
-    geos: JSON.stringify(picks),
-    min_spend: document.getElementById('gcMinSpend').value,
-    max_loss_pct: document.getElementById('gcMaxLoss').value,
-    top_countries_limit: document.getElementById('gcTopN').value,
-    coef_cpc: document.getElementById('gcCoefCpc').value,
-    coef_epm: document.getElementById('gcCoefEpm').value,
-    min_cpc: document.getElementById('gcMinCpc').value,
-    max_cpc: document.getElementById('gcMaxCpc').value,
-    max_ads_per_user: document.getElementById('gcMaxAds').value,
-  };
-  try {
-    const r = await geoPost('apply_account_geo', extra);
-    geoMsg(r.success
-      ? ('РК ' + r.campaign_id + ': ' + r.geos + ' гео в CPC [' + r.cpc_range[0] + '..' + r.cpc_range[1] + ']; вне коридора ' + (r.out_of_range || []).length + '; backup=' + r.backup + '; status=' + r.status)
-      : (r.error + ((r.out_of_range || []).length ? '; вне коридора ' + r.out_of_range.length : '')), r.success);
-    if (r.success) geoRefresh(0);
-  } catch (e) { geoMsg(e.message, false); }
-}
-
-async function geoAct(action) {
-  try { const r = await geoPost(action, {}); geoMsg(r.success ? ('Статус: ' + r.status) : r.error, r.success); }
-  catch (e) { geoMsg(e.message, false); }
-}
-async function geoApplyBids() {
-  const picks = [...document.querySelectorAll('.geo-pick:checked')].map(el => {
-    const r = GEO_ROWS.find(x => String(x.kadam_id) === el.dataset.kid);
-    return r ? {kid:r.kadam_id, bid:r.suggested_bid} : null;
-  }).filter(Boolean);
-  if (!picks.length) { geoMsg('Выбери страны', false); return; }
-  if (!confirm('Применить ставки для ' + picks.length + ' стран?')) return;
-  try {
-    const r = await geoPost('apply_bids', {bids: JSON.stringify(picks)});
-    geoMsg(r.success ? ('Ставки применены, backup=' + r.backup + ', status=' + r.status) : r.error, r.success);
-    if (r.success) geoRefresh(0);
-  } catch (e) { geoMsg(e.message, false); }
 }
 geoRefresh(0);
 </script>

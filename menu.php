@@ -33,6 +33,7 @@ $pages = [
   'rollout'         => __DIR__ . '/pages/rollout.php',
   'buying'          => __DIR__ . '/pages/buying.php',
   'buy_console'     => __DIR__ . '/pages/buy_console.php',
+  'manual_bids'     => __DIR__ . '/pages/manual_bids.php',
 
   // ✅ new: SSL мастер
   'site_ssl'        => __DIR__ . '/pages/site_ssl.php',
@@ -117,6 +118,7 @@ if (!isset($pages[$page])) $page = 'dashboard';
               'templates'     => '🎨 Шаблоны',
               'rollout'       => '🚀 Прогресс внедрения',
               'buying'        => '🛒 Закупка трафика',
+              'manual_bids'   => '✍️ Ручные ставки',
               'cron_jobs'     => '📊 cron_jobs',
             ],
             'Шаблоны сайта' => [
