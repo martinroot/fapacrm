@@ -528,10 +528,10 @@ if ($action === 'publisher_filter_save') {
         updated_at=NOW(),updated_by=VALUES(updated_by)');
   if (!$st) bc_out(['success'=>false,'error'=>'prepare failed'],500);
   $who = 'crm:' . (string)($_SERVER['REMOTE_USER'] ?? 'basic-auth');
-  $mr = $maxRoi === null ? '' : (string)$maxRoi;
-  $mj = $minJs === null ? '' : (string)$minJs;
-  $mw = $minW10 === null ? '' : (string)$minW10;
-  $mv = $minVU === null ? '' : (string)$minVU;
+  $mr = $maxRoi === null ? null : (string)$maxRoi;
+  $mj = $minJs === null ? null : (string)$minJs;
+  $mw = $minW10 === null ? null : (string)$minW10;
+  $mv = $minVU === null ? null : (string)$minVU;
   $st->bind_param('iissssiis', $did, $minClicks, $mr, $mj, $mw, $mv, $bl, $hide, $who);
   $ok = $st->execute();
   bc_audit($db, 'publisher_filter_save', $did, $did, (string)$did, [],
