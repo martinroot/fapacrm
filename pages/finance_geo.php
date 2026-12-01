@@ -375,7 +375,7 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
 <table class="table table-sm table-striped table-hover align-middle">
 <thead class="table-light">
 <tr>
-  <th>Страна</th><th>Ставка Kadam</th><th>Расчёт CPC</th><th>Реклам/юзер</th><th>✓</th><th>Показы</th><th>Клики Kadam</th>
+  <th>Страна</th><th title="ставка Kadam — можно скорректировать">Ставка Kadam</th><th>Расчёт CPC</th><th>Реклам/юзер</th><th>✓</th><th>Показы</th><th>Клики Kadam</th>
   <th>Расход Kadam</th><th>ROI Kadam</th><th>Наши клики</th><th>Наш расход</th>
   <th>JS-живые</th><th>Доход по стране</th>
   <th title="spend / показы Kadam × 1000">CPM $</th>
@@ -413,7 +413,10 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
 ?>
 <tr data-cc="<?= fg_h(strtoupper($r['cc'])) ?>" data-kid="<?= (int)$r['kid'] ?>">
   <td title="<?= fg_h($r['title']) ?>"><b><?= fg_h($r['cc'] !== '' ? $r['cc'] : ('K' . $r['kid'])) ?></b></td>
-  <td><?= $bid !== null ? '$' . fg_num($bid['bid'], 6) . ' <span class="text-secondary small">lead $' . fg_num($bid['lead'], 4) . '</span>' : '<span class="text-secondary">—</span>' ?></td>
+  <td><?php if ($bid !== null): ?>
+    <input type="number" step="0.0001" min="0.0001" max="0.0215" class="form-control form-control-sm geo-bid" style="width:88px;display:inline-block;font-size:11px;padding:0 3px" value="<?= fg_num($bid['bid'], 6, '.', '') ?>" data-kid="<?= (int)$r['kid'] ?>" title="lead $<?= fg_num($bid['lead'], 4) ?>">
+    <button type="button" class="mini" title="Сохранить ставку" onclick="geoSetBid(<?= (int)$r['kid'] ?>, this)">✓</button>
+    <?php else: ?><span class="text-secondary">—</span><?php endif; ?></td>
   <td data-suggest class="text-secondary">—</td>
   <td data-ads-user class="text-secondary">—</td>
   <td><input type="checkbox" class="geo-pick" checked data-kid="<?= (int)$r['kid'] ?>"></td>
@@ -463,6 +466,7 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
 <script>
 const GEO_API = 'api_buy_console.php';
 const GEO_DID = <?= (int)$domainId ?>;
+const GEO_CSRF = <?= json_encode(csrf_token()) ?>;
 const GEO_CID = <?= (int)$cid ?>;
 let GEO_ROWS = [], GEO_ACCOUNT = false;
 const geoEsc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -477,6 +481,21 @@ async function geoFetch(url, opts) {
 function geoMsg(text, ok) {
   document.getElementById('gcMsg').innerHTML = '<div class="alert alert-' + (ok ? 'success' : 'danger') + ' py-1">' + geoEsc(text) + '</div>';
 }
+async function geoSetBid(kid, btn) {
+  const input = btn.parentNode.querySelector('.geo-bid');
+  const bid = Number(input ? input.value : 0);
+  if (!(bid >= 0.0001 && bid <= 0.0215)) { geoMsg('ставка вне диапазона 0.0001..0.0215', false); return; }
+  const fd = new FormData();
+  fd.set('action', 'set_bid'); fd.set('domain_id', String(GEO_DID));
+  fd.set('campaign_id', String(GEO_CID)); fd.set('countries', String(kid));
+  fd.set('bid', String(bid)); fd.set('_csrf', GEO_CSRF);
+  try {
+    const r = await geoFetch(GEO_API, {method:'POST', body:fd});
+    geoMsg(r.success ? ('Ставка ' + bid + ' сохранена, backup=' + r.backup) : r.error, r.success);
+    if (r.success) setTimeout(() => location.reload(), 600);
+  } catch (e) { geoMsg(e.message, false); }
+}
+
 function geoToggleAccount() {
   GEO_ACCOUNT = !GEO_ACCOUNT;
   document.getElementById('accountGeo').classList.toggle('d-none', !GEO_ACCOUNT);

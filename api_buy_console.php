@@ -658,11 +658,8 @@ if ($action === 'set_bid' || $action === 'only_us' || $action === 'disable_count
   }
   if (!$bids) bc_out(['success' => false, 'error' => 'нельзя убрать все страны сразу'], 400);
   $bak = bc_backup($cid, $camp);
-  if ($action === 'only_us' || $action === 'disable_countries') {
-    $res = bc_full_update($token, $cid, $camp, $bids);   // MERGE не умеет удалять страны
-  } else {
-    $res = bc_set_bids($token, $cid, $bids);             // точечная смена ставки — merge
-  }
+  // PUT /bid делает MERGE и оставляет старую группу — всегда полная замена.
+  $res = bc_full_update($token, $cid, $camp, $bids);
   bc_log(sprintf('%s domain=%s cid=%d action=%s countries=%s bid=%s backup=%s result=%s',
     $res['ok'] ? 'WRITE' : 'FAIL', $domain['domain'], $cid, $action, implode(',', $nations),
     $action === 'disable_countries' ? '-' : (string)$newBid, $bak, mb_substr($res['msg'], 0, 160)));
