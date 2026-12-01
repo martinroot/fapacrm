@@ -271,7 +271,7 @@ if ($action === 'mcp_report') {
   $q = $db->query("SELECT params_json FROM crm_cron_jobs WHERE connector='mybid_revenue_tag' AND is_enabled=1 LIMIT 1");
   $x = $q ? $q->fetch_row() : null;
   $p = $x ? json_decode((string)$x[0], true) : [];
-  $tag = MyBidMcp::tagId((string)($p['tag_name'] ?? $domain['domain']));
+  $tag = MyBidMcp::tagId(strtolower((string)$domain['domain'])) ?: MyBidMcp::tagId((string)($p['tag_name'] ?? ''));
   if (!$tag) bc_out(['success' => false, 'error' => 'тег MyBid для домена не найден'], 404);
   $to = gmdate('Y-m-d');
   $from = gmdate('Y-m-d', time() - ($days - 1) * 86400);
