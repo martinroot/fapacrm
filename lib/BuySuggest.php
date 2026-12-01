@@ -8,6 +8,38 @@ final class BuySuggest
 
 
 
+
+  /** Свернуть дата×гео в одну строку на страну за весь период. */
+  public static function countryRows(array $rows): array
+  {
+    $by = [];
+    foreach ($rows as $r) {
+      $cc = strtoupper((string)($r['cc'] ?? ''));
+      if ($cc === '') continue;
+      if (!isset($by[$cc])) $by[$cc] = [
+        'cc' => $cc, 'clicks' => 0, 'impressions' => 0, 'money' => 0.0, 'dates' => [],
+      ];
+      $by[$cc]['clicks'] += (int)($r['clicks'] ?? 0);
+      $by[$cc]['impressions'] += (int)($r['impressions'] ?? 0);
+      $by[$cc]['money'] += (float)($r['money'] ?? 0);
+      if (!empty($r['date'])) $by[$cc]['dates'][(string)$r['date']] = true;
+    }
+    $out = [];
+    foreach ($by as $c) {
+      $impr = $c['impressions']; $clicks = $c['clicks'];
+      $epm = $impr > 0 ? $c['money'] / $impr * 1000 : 0.0;
+      $epc = $clicks > 0 ? $c['money'] / $clicks : 0.0;
+      $out[] = [
+        'cc' => $c['cc'], 'days' => count($c['dates']),
+        'clicks' => $clicks, 'impressions' => $impr, 'money' => round($c['money'], 6),
+        'epm' => round($epm, 6), 'epc' => round($epc, 6),
+        'suggested_bid' => self::bidFromEpc($epc),
+      ];
+    }
+    usort($out, static fn($a, $b) => ($b['impressions'] <=> $a['impressions']) ?: ($b['money'] <=> $a['money']));
+    return $out;
+  }
+
   /** Свернуть строки дата×гео в итоги по дням (для аккаунтного режима). */
   public static function dailyRows(array $rows): array
   {
