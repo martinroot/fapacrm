@@ -21,7 +21,7 @@ while ($q && ($x = $q->fetch_assoc())) $targets[] = $x;
     <label class="small mb-0">РК:</label>
     <select id="mbCid" class="form-select form-select-sm" style="width:260px">
       <?php foreach ($targets as $t): ?>
-        <option value="<?= (int)$t['campaign_id'] ?>"><?= $mh($t['domain']) ?> · <?= (int)$t['campaign_id'] ?></option>
+        <option value="<?= (int)$t['campaign_id'] ?>" data-domain-id="<?= (int)$t['id'] ?>"><?= $mh($t['domain']) ?> · <?= (int)$t['campaign_id'] ?></option>
       <?php endforeach; ?>
     </select>
     <label class="small text-secondary mb-0">EPM &gt;</label>
@@ -110,11 +110,14 @@ async function mbApply() {
     .map(el => ({cc: el.dataset.cc, cpc: Number(el.value || 0)}))
     .filter(x => x.cpc > 0);
   if (!geos.length) { mbMsg('CPC = 0.0000 у всех — ничего не сохранено', false); return; }
-  const cid = document.getElementById('mbCid').value;
-  if (!cid || !confirm('Применить ' + geos.length + ' стран к РК ' + cid + '?')) return;
+  const select = document.getElementById('mbCid');
+  const cid = select.value;
+  const did = Number(select.selectedOptions[0]?.dataset.domainId || 0);
+  if (!cid || !did) { mbMsg('РК не связана с доменом в реестре', false); return; }
+  if (!confirm('Применить ' + geos.length + ' стран к РК ' + cid + '?')) return;
   const fd = new FormData();
   fd.set('action', 'apply_manual_bids'); fd.set('campaign_id', cid);
-  fd.set('domain_id', '57'); fd.set('_csrf', MB_CSRF);
+  fd.set('domain_id', String(did)); fd.set('_csrf', MB_CSRF);
   fd.set('geos', JSON.stringify(geos));
   try {
     const r = await mbFetch(MB_API, {method:'POST', body:fd});

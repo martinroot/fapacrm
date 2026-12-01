@@ -5,6 +5,7 @@ require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/lib/BuyControl.php';
 require_once __DIR__ . '/lib/BuySuggest.php';
 require_once __DIR__ . '/lib/PublisherFilter.php';
+require_once __DIR__ . '/lib/BuyDataSnapshot.php';
 header('Content-Type: application/json; charset=utf-8');
 
 csrf_check();
@@ -211,7 +212,7 @@ $db = db_connect();
 $action = req_str('action', 'status');
 $did = req_int('domain_id', 0);
 // list/log работают без domain_id; test/algorithm не требуют чтения Kadam.
-if (!in_array($action, ['list', 'log', 'account_geo', 'publisher_filter_get'], true)) {
+if (!in_array($action, ['list', 'log', 'account_geo', 'publisher_filter_get', 'apply_manual_bids'], true)) {
   $domain = bc_domain($db, $did);
   $cid = $domain['cid'];
   $noKadamRead = in_array($action, ['test_on', 'test_off', 'save_algorithm'], true);
@@ -556,11 +557,21 @@ if ($action === 'apply_manual_bids') {
   $targetCid = req_int('campaign_id', 0);
   $geosIn = json_decode(req_str('geos', ''), true);
   if ($targetCid <= 0 || !is_array($geosIn) || !$geosIn) bc_out(['success'=>false,'error'=>'нужна РК и список гео'],400);
+  $registry = []; $target = null;
   $q = $db->query("SELECT d.id did, d.domain, c.campaign_id cid FROM crm_domains d
                    JOIN crm_buy_campaigns c ON c.domain_id=d.id AND c.is_enabled=1
-                   WHERE c.campaign_id=" . $targetCid . " LIMIT 1");
-  if (!$q || !($t = $q->fetch_assoc())) bc_out(['success'=>false,'error'=>'РК не найдена в реестре'],404);
-  $targetDid = (int)$t['did'];
+                   WHERE d.status='live'");
+  while ($q && ($x = $q->fetch_assoc())) {
+    $registry[] = ['domain_id'=>(int)$x['did'], 'campaign_id'=>(int)$x['cid']];
+    if ((int)$x['cid'] === $targetCid) $target = $x;
+  }
+  try {
+    $targetScope = BuyDataSnapshot::resolveCampaignScope($did, $targetCid, $registry);
+  } catch (InvalidArgumentException $e) {
+    bc_out(['success'=>false,'error'=>'РК не принадлежит выбранному live-домену/реестру'],400);
+  }
+  if (!$target) bc_out(['success'=>false,'error'=>'РК не найдена в live-реестре'],404);
+  $targetDid = (int)$targetScope['domain_id'];
   $tok = bc_token($db, $targetCid);
   $camp = bc_campaign($tok, $targetCid);
   $lead = 0.01;
@@ -592,7 +603,7 @@ if ($action === 'apply_manual_bids') {
   bc_audit($db, 'apply_manual_bids', $targetDid, $targetCid, implode(',', array_keys($ccs)),
     ['bids'=>$camp['bids'] ?? []], ['bids'=>$newBids,'backup'=>$bak,'skipped'=>$manual['skipped']],
     $res['ok'], $res['msg'] ?? null);
-  bc_out(['success'=>$res['ok'], 'domain'=>(string)$t['domain'], 'campaign_id'=>$targetCid,
+  bc_out(['success'=>$res['ok'], 'domain'=>(string)$target['domain'], 'campaign_id'=>$targetCid,
           'geos'=>count($newBids), 'skipped'=>$manual['skipped'], 'unknown'=>$unknown,
           'backup'=>$bak, 'status'=>$res['status']??null,
           'error'=>$res['ok']?null:($res['msg']??null)], $res['ok']?200:422);
