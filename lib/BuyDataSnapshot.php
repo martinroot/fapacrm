@@ -1,0 +1,172 @@
+<?php
+declare(strict_types=1);
+
+/** Pure, secret-free envelope shared by buy UI and shadow decisions. */
+final class BuyDataSnapshot
+{
+  private const STATUSES = ['ok', 'partial', 'stale', 'missing', 'error', 'unknown'];
+
+  /** @return array<string,mixed> */
+  public static function build(array $scope, array $window, array $sources, array $metrics): array
+  {
+    $scope = self::normalizeScope($scope);
+    $window = self::normalizeWindow($window);
+    $sources = self::normalizeSources($sources);
+    $metrics = self::normalizeMetrics($metrics);
+
+    $identity = [
+      'schema_version' => 1,
+      'scope' => $scope,
+      'window' => $window,
+      'sources' => $sources,
+      'metrics' => $metrics,
+    ];
+    self::sortRecursive($identity);
+    $json = json_encode($identity, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+
+    return $identity + [
+      'snapshot_id' => hash('sha256', $json),
+      'generated_at' => gmdate(DATE_ATOM),
+    ];
+  }
+
+  private static function normalizeScope(array $scope): array
+  {
+    $type = strtolower(trim((string)($scope['type'] ?? '')));
+    if (!in_array($type, ['dashboard', 'account', 'domain', 'campaign', 'publisher'], true)) {
+      throw new InvalidArgumentException('invalid snapshot scope type');
+    }
+    $out = ['type' => $type];
+    foreach (['domain_id', 'campaign_id'] as $key) {
+      if (!array_key_exists($key, $scope) || $scope[$key] === null || $scope[$key] === '') continue;
+      $value = filter_var($scope[$key], FILTER_VALIDATE_INT);
+      if ($value === false || $value <= 0) throw new InvalidArgumentException('invalid scope ' . $key);
+      $out[$key] = $value;
+    }
+    if (in_array($type, ['domain', 'publisher'], true) && !isset($out['domain_id'])) {
+      throw new InvalidArgumentException('domain_id required for ' . $type . ' scope');
+    }
+    if (in_array($type, ['campaign', 'publisher'], true) && !isset($out['campaign_id'])) {
+      throw new InvalidArgumentException('campaign_id required for ' . $type . ' scope');
+    }
+    if (isset($scope['country_cc'])) {
+      $cc = strtoupper(trim((string)$scope['country_cc']));
+      if (!preg_match('/^[A-Z]{2}$/', $cc)) throw new InvalidArgumentException('invalid country_cc');
+      $out['country_cc'] = $cc;
+    }
+    if (isset($scope['publisher_id'])) {
+      $publisher = trim((string)$scope['publisher_id']);
+      if (!preg_match('/^\d{1,64}$/', $publisher)) throw new InvalidArgumentException('invalid publisher_id');
+      $out['publisher_id'] = $publisher;
+    }
+    return $out;
+  }
+
+  private static function normalizeWindow(array $window): array
+  {
+    $from = trim((string)($window['from'] ?? ''));
+    $to = trim((string)($window['to_exclusive'] ?? ''));
+    $tz = trim((string)($window['timezone'] ?? ''));
+    if (!self::validDate($from) || !self::validDate($to) || $from >= $to) {
+      throw new InvalidArgumentException('invalid snapshot window');
+    }
+    if (!self::validTimezone($tz)) throw new InvalidArgumentException('explicit valid timezone required');
+    return ['from' => $from, 'to_exclusive' => $to, 'timezone' => $tz];
+  }
+
+  private static function validDate(string $date): bool
+  {
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) return false;
+    $parsed = DateTimeImmutable::createFromFormat('!Y-m-d', $date, new DateTimeZone('UTC'));
+    return $parsed !== false && $parsed->format('Y-m-d') === $date;
+  }
+
+  private static function validTimezone(string $timezone): bool
+  {
+    if ($timezone === '') return false;
+    $candidate = preg_replace('/^UTC(?=[+-])/', '', $timezone);
+    try { new DateTimeZone((string)$candidate); return true; }
+    catch (Throwable $e) { return false; }
+  }
+
+  private static function normalizeSources(array $sources): array
+  {
+    $out = [];
+    foreach ($sources as $name => $source) {
+      $name = (string)$name;
+      if (!preg_match('/^[a-z][a-z0-9_]{0,63}$/', $name) || !is_array($source)) {
+        throw new InvalidArgumentException('invalid snapshot source');
+      }
+      $status = strtolower(trim((string)($source['status'] ?? 'unknown')));
+      if (!in_array($status, self::STATUSES, true)) throw new InvalidArgumentException('invalid source status');
+      $fetchedAt = $source['fetched_at'] ?? null;
+      if ($fetchedAt !== null && (!is_string($fetchedAt) || strlen($fetchedAt) > 64)) {
+        throw new InvalidArgumentException('invalid source fetched_at');
+      }
+      $coverage = $source['coverage'] ?? null;
+      if ($coverage !== null) {
+        if (!is_numeric($coverage) || (float)$coverage < 0 || (float)$coverage > 1) {
+          throw new InvalidArgumentException('source coverage must be between 0 and 1');
+        }
+        $coverage = (float)$coverage;
+      }
+      $out[$name] = ['status' => $status, 'fetched_at' => $fetchedAt, 'coverage' => $coverage];
+      if (isset($source['error_code'])) {
+        $errorCode = strtoupper(trim((string)$source['error_code']));
+        if (!preg_match('/^[A-Z0-9_]{1,64}$/', $errorCode)) throw new InvalidArgumentException('invalid source error_code');
+        $out[$name]['error_code'] = $errorCode;
+      }
+    }
+    ksort($out, SORT_STRING);
+    return $out;
+  }
+
+  private static function normalizeMetrics(array $metrics): array
+  {
+    $out = [];
+    foreach ($metrics as $key => $value) {
+      $key = (string)$key;
+      if (!preg_match('/^[a-z][a-z0-9_]{0,63}$/', $key)) throw new InvalidArgumentException('invalid metric key');
+      self::assertSafeMetricKey($key);
+      $out[$key] = self::normalizeMetricValue($value);
+    }
+    ksort($out, SORT_STRING);
+    return $out;
+  }
+
+  private static function assertSafeMetricKey(string $key): void
+  {
+    if (preg_match('/(^|_)(click_id|ip|ip_address|user_agent|ua|token|bearer|authorization|cookie|password|secret|raw)(_|$)/i', $key)) {
+      throw new InvalidArgumentException('raw identifier/secret field is not allowed in snapshot metrics');
+    }
+  }
+
+  private static function normalizeMetricValue($value)
+  {
+    if ($value === null || is_bool($value) || is_int($value) || is_float($value)) return $value;
+    if (is_string($value)) {
+      if (strlen($value) > 256) throw new InvalidArgumentException('metric text too long');
+      return $value;
+    }
+    if (is_array($value)) {
+      $out = [];
+      foreach ($value as $key => $item) {
+        $nestedKey = (string)$key;
+        if (!is_int($key) && !preg_match('/^[a-z][a-z0-9_]{0,63}$/', $nestedKey)) {
+          throw new InvalidArgumentException('invalid nested metric key');
+        }
+        if (!is_int($key)) self::assertSafeMetricKey($nestedKey);
+        $out[$key] = self::normalizeMetricValue($item);
+      }
+      return $out;
+    }
+    throw new InvalidArgumentException('unsupported metric value');
+  }
+
+  private static function sortRecursive(array &$value): void
+  {
+    foreach ($value as &$item) if (is_array($item)) self::sortRecursive($item);
+    unset($item);
+    if (!array_is_list($value)) ksort($value, SORT_STRING);
+  }
+}
