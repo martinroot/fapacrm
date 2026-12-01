@@ -19,7 +19,9 @@ t(count(BuySuggest::accountRows([
   ['date'=>'2026-12-01','cc'=>'US','money'=>1.0,'impressions'=>1000,'clicks'=>10],
   ['date'=>'2026-12-01','cc'=>'RU','money'=>0.5,'impressions'=>0,'clicks'=>1],
   ['date'=>'2026-12-01','cc'=>'DE','money'=>0.2,'impressions'=>100,'clicks'=>2],
-], 0)) === 2, 'zero impressions excluded');
+  ['date'=>'2026-12-01','cc'=>'FR','money'=>0,'impressions'=>100,'clicks'=>2],
+], 0)) === 3, 'revenue rows kept, zero revenue dropped');
+t(BuySuggest::accountRows([['date'=>'x','cc'=>'RU','money'=>0.5,'impressions'=>0,'clicks'=>1]], 0)[0]['epm'] === null, 'epm unknown without impressions');
 $ar = BuySuggest::accountRows([
   ['date'=>'2026-12-01','cc'=>'US','money'=>1.0,'impressions'=>1000,'clicks'=>10],
   ['date'=>'2026-12-01','cc'=>'DE','money'=>0.2,'impressions'=>100,'clicks'=>2],
@@ -54,6 +56,10 @@ t(count(BuySuggest::countryRows([
   ['date'=>'2026-11-30','cc'=>'US','money'=>0.5,'impressions'=>500,'clicks'=>5,'epc'=>0.1],
   ['date'=>'2026-12-01','cc'=>'DE','money'=>0.2,'impressions'=>100,'clicks'=>2,'epc'=>0.1],
 ])) === 2, 'one row per country');
+t(count(BuySuggest::countryRows([
+  ['date'=>'x','cc'=>'US','money'=>1.0,'impressions'=>1000,'clicks'=>10],
+  ['date'=>'x','cc'=>'FR','money'=>0,'impressions'=>100,'clicks'=>2],
+])) === 1, 'country with no revenue dropped');
 $cr = BuySuggest::countryRows([
   ['date'=>'2026-12-01','cc'=>'US','money'=>1.0,'impressions'=>1000,'clicks'=>10,'epc'=>0.1],
   ['date'=>'2026-11-30','cc'=>'US','money'=>0.5,'impressions'=>500,'clicks'=>5,'epc'=>0.1],

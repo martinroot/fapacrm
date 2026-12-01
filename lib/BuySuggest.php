@@ -15,7 +15,7 @@ final class BuySuggest
     $by = [];
     foreach ($rows as $r) {
       $cc = strtoupper((string)($r['cc'] ?? ''));
-      if ($cc === '') continue;
+      if ($cc === '' || (float)($r['money'] ?? 0) <= 0) continue;
       if (!isset($by[$cc])) $by[$cc] = [
         'cc' => $cc, 'clicks' => 0, 'impressions' => 0, 'money' => 0.0, 'dates' => [],
       ];
@@ -32,7 +32,7 @@ final class BuySuggest
       $out[] = [
         'cc' => $c['cc'], 'days' => count($c['dates']),
         'clicks' => $clicks, 'impressions' => $impr, 'money' => round($c['money'], 6),
-        'epm' => round($epm, 6), 'epc' => round($epc, 6),
+        'epm' => $c['impressions'] > 0 ? round($epm, 6) : null, 'epc' => round($epc, 6),
         'suggested_bid' => self::bidFromEpc($epc),
       ];
     }
@@ -80,10 +80,11 @@ final class BuySuggest
   {
     $out = [];
     foreach ($rows as $r) {
-      if ((int)($r['impressions'] ?? 0) <= 0) continue;
-      $epm = ((float)($r['money'] ?? 0) / (float)$r['impressions']) * 1000;
-      if ($minEpm > 0 && $epm <= $minEpm) continue;
-      $r['epm'] = round($epm, 6);
+      $money = (float)($r['money'] ?? 0);
+      if ($money <= 0) continue;
+      $epm = (int)($r['impressions'] ?? 0) > 0 ? $money / (float)$r['impressions'] * 1000 : null;
+      if ($minEpm > 0 && ($epm === null || $epm <= $minEpm)) continue;
+      $r['epm'] = $epm === null ? null : round($epm, 6);
       $r['suggested_bid'] = self::bidFromEpc((float)($r['epc'] ?? 0));
       $out[] = $r;
     }

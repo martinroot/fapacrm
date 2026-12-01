@@ -357,7 +357,7 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
       <tbody id="accCountryBody"><tr><td colspan="9" class="text-center text-secondary">загрузка…</td></tr></tbody>
     </table>
   </div>
-  <div class="small text-secondary px-2 pb-1"><b>Одна строка на страну</b> — все дни периода собраны в итог. Ставка = EPC/2, минимум $0.0001.</div>
+  <div class="small text-secondary px-2 pb-1"><b>Одна строка на страну с доходом</b> — все дни периода собраны в итог; фильтры по умолчанию выключены. Ставка = EPC/2, минимум $0.0001.</div>
   <details class="px-2 pb-1">
     <summary class="small text-secondary">Детализация по дням и гео (для справки)</summary>
     <div class="table-responsive">
@@ -591,7 +591,7 @@ async function geoLoadAccount(fresh) {
     '<td class="text-end">' + Number(x.clicks).toFixed(0) + '</td>' +
     '<td class="text-end">' + Number(x.impressions).toFixed(0) + '</td>' +
     '<td class="text-end">$' + Number(x.money).toFixed(4) + '</td>' +
-    '<td class="text-end">$' + Number(x.epm).toFixed(4) + '</td>' +
+    '<td class="text-end">' + (x.epm === null ? 'н/д' : '$' + Number(x.epm).toFixed(4)) + '</td>' +
     '<td class="text-end">$' + Number(x.epc).toFixed(6) + '</td>' +
     '<td class="text-end">$' + Number(x.suggested_bid).toFixed(6) + '</td></tr>').join('') ||
     '<tr><td colspan="9" class="text-center text-secondary">нет данных</td></tr>';
@@ -601,7 +601,7 @@ async function geoLoadAccount(fresh) {
     '<td class="text-end">' + Number(x.clicks).toFixed(0) + '</td>' +
     '<td class="text-end">' + Number(x.impressions).toFixed(0) + '</td>' +
     '<td class="text-end">$' + Number(x.money).toFixed(4) + '</td>' +
-    '<td class="text-end">$' + Number(x.epm).toFixed(4) + '</td>' +
+    '<td class="text-end">' + (x.epm === null ? 'н/д' : '$' + Number(x.epm).toFixed(4)) + '</td>' +
     '<td class="text-end">$' + Number(x.epc).toFixed(6) + '</td></tr>').join('') ||
     '<tr><td colspan="7" class="text-center text-secondary">нет данных</td></tr>';
   document.getElementById('accMeta').textContent = r.from + '…' + r.to + ' · кампаний ' + r.campaigns +
