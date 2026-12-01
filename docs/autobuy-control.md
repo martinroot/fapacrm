@@ -1,0 +1,166 @@
+# Автозакуп FapaCRM — рабочая инструкция
+
+Актуально на 2026-12-01. Репозиторий `/home/dagi/work/fapacrm-repo`, прод `/var/www/pornfluxx.ru/fapacrm/`, CRM: `https://pornfluxx.ru/fapacrm/`.
+
+---
+
+## 1. Что где находится
+
+| Страница | Назначение |
+|---|---|
+| `menu.php?page=finance` | Главная таблица по всем доменам/РК: деньги, метрики, статус Kadam, кнопки ▶ activate / ⏸ pause / 🧪 test, журнал действий. |
+| `menu.php?page=finance_geo&domain_id=<id>` | Результат алгоритма по домену: страны, ставки, CPC/CPM/EPM, уникальные посетители, JS, доход/расход, режим «Весь аккаунт». Ставка по стране редактируется и сохраняется AJAX. |
+| `menu.php?page=finance_publishers&domain_id=<id>` | Отдельная страница качества паблишеров: Kadam + наши клики, уникальные JS-посетители, показы, 10s+, views/user, сохраняемые критерии фильтра. |
+| `menu.php?page=manual_bids` | Ручной ввод CPC по странам всего аккаунта: период, выбор РК, сортировка, EPM-фильтр, «Заполнить всех». CPC `0.0000` не сохраняется. |
+| `menu.php?page=buy_console` | Только редирект на finance#buy (старые ссылки не сломаны). |
+
+Меню: «💰 Финансы» → finance, «🌍 По гео» → GEO, «🎯 Паблишеры», «✍️ Ручные ставки».
+
+---
+
+## 2. Единый API и сервисы
+
+`api_buy_console.php` — единственный бэкенд управления закупом. CSRF: поле `_csrf`; для POST нужен cookie jar (токен сессионный).
+
+Основные действия:
+- `list` — список 23 РК/status из Kadam одним запросом `POST /campaigns` (`perPage=500`), плюс деньги/клики из CRM;
+- `log` — последние записи `crm_buy_actions`;
+- `status`, `campaign_pause`, `campaign_activate`, `test_on`, `test_off`;
+- `set_bid` — полная замена ставок для выбранных стран (`validate → PUT /campaigns/{id}/update → activate`, бэкап, аудит);
+- `algorithm` / `save_algorithm` — чтение/сохранение пер-кампанейных настроек алгоритма;
+- `mcp_report`, `account_geo`, `top_countries` — срезы MyBid/Kadam (только чтение);
+- `apply_manual_bids` — применение вручную введённых CPC с модерацией;
+- `publisher_filter_get`, `publisher_filter_save` — сохранённые критерии качества паблишеров.
+
+Ключевые файлы:
+- `lib/BuyControl.php` — Kadam v1 + аудит + status cache;
+- `lib/BuySuggest.php` — формулы EPC/EPM/ads-per-user/CPC, группировка ручных ставок, агрегаты по стране;
+- `lib/PublisherFilter.php` — критерии качества паблишеров;
+- `lib/connectors/MyBidMcp.php` — MyBid MCP, диапазоны до 32 дней, страна/дата, токен из защищённого файла;
+- `tools/kadam-buy-guard-v1.py` — автоматический гард расхода.
+
+---
+
+## 3. Таблицы и данные
+
+CRM:
+- `crm_buy_campaigns` — реестр 23 РК (`domain_id → campaign_id`), источник списка управлений;
+- `crm_buy_actions` — единый аудит всех WRITE-действий (кто/что/domain/cid/before/after/result);
+- `crm_buy_test_mode` — тестовый режим с TTL и `criteria_json` (max_spend, min_clicks, max_roi_pct, …);
+- `crm_buy_algorithm_settings` — пороги гарда и коэффициенты: min_spend, max_loss_pct, coef_cpc, coef_epm, max_ads_per_user, top_countries_limit, retest_enabled;
+- `crm_buy_status_cache` — кэш последнего статуса Kadam;
+- `crm_publisher_filter` — сохранённые критерии качества паблишеров по домену.
+
+На доменах:
+- `db_<domain>.clicks` — сырые клики: `click_id` (c2/c2 из макроса), `c1` (site_id паблишера), `country`/`c3`, `cost`/`c4`, `js`, `revenue`;
+- `db_<domain>.landing_events` — события `js_ready`, `page_view`, `video_watch10` с `click_ref`, `site_ref`, `uiq`, `seconds`, `views`.
+
+Источники:
+- Kadam v1: `/campaigns`, `/campaigns/{id}`, `/stats/extended` (`pathIds:[130]` — страны), `/stats/sites` — паблишеры, `/campaigns/{id}/update`, `/campaigns/activate|pause`;
+- MyBid MCP `run_report`: `money`, `impressions`, `clicks`, `cpc`, `cpm`; размеры `country`, `date`, `tag_id`; тег находится **по домену**, а не по общему `tag_name` в кроне;
+- VibeMetrics: `human_visitors`, `depth`, `pageviews` — в `crm_finance_ticks`;
+- Takoloco — только на 5 доменах, где есть зоны.
+
+---
+
+## 4. Метрики ( как считается )
+
+- **CPC** = `Spend Kadam / Клики Kadam`.
+- **CPM** = `CPC × 1000` (как просил оператор; не «цена 1000 показов»).
+- **EPM** = `доход / показы монетизации × 1000`.
+- **Уник. посетители** = `COUNT(DISTINCT click_id)` в `clicks` за период/день.
+- **JS с click_id** = `COUNT(DISTINCT click_id)` среди строк с `js=1`. Это же значение используется как уникальный посетитель в GEO/паблишерах.
+- **JS %** = `уник. JS / клики Kadam × 100`.
+- **ads/user** = `impressions / visitors` (защита от пережога: при превышении порога ставка режется вдвое).
+- **Рекомендованная ставка** = `clamp(EPC / 2, 0.0001, maxBid)`, где `EPC = money / clicks`. В ручном режиме ставку вводит оператор; `0` = не сохранять.
+
+`NaN` и «н/д» показываются честно, если знаменателя нет. Кэш MyBid 5 минут, Kadam — живой запрос.
+
+---
+
+## 5. Как пользоваться
+
+### 5.1 Статус РК (finance)
+1. Открыть `finance`, найти строку домена.
+2. В колонке «Закуп» — живой бейдж Kadam и кнопки:
+   - ▶ — активировать РК;
+   - ⏸ — пауза;
+   - 🧪 — тест 24 ч (гард не глушит), повторный клик снимает тест.
+3. Всё пишется в «Журнал действий» под таблицей.
+
+### 5.2 ГEO по домену
+1. `finance_geo&domain_id=57` (или другой домен).
+2. Выбрать сортировку: по показам (по умолчанию), кликам Kadam, расходу, посетителям, JS.
+3. В строке страны можно сразу поправить ставку — сохранение по AJAX при уходе с поля; на успех рамка зелёная, вжурнале `gcMsg` — backup.
+4. Режим «🌐 Весь аккаунт» — все страны с доходом за период, одна строка на страну, EPM-фильтр опционален, `0` = без фильтра.
+5. Ссылка «🎯 Паблишеры» ведёт на отдельную страницу.
+
+### 5.3 Паблишеры
+1. `finance_publishers&domain_id=<id>`.
+2. Заполнить критерии: мин. кликов Kadam, макс. ROI, мин. JS%, мин. 10s+, мин. views/user, «только BL», «скрывать провалившие» → **«💾 Сохранить критерии»**.
+3. Строки, не прошедшие критерии, подсвечиваются и получают бейдж с причиной. Это фильтр качества, **не автоблок**.
+4. Обновление — кнопка «⟳ Обновить».
+
+### 5.4 Ручные ставки
+1. `manual_bids`.
+2. Выбрать период и РК; при необходимости EPM >.
+3. Ввести CPC вручную или «Заполнить всех» (только заполняет форму, не сохраняет).
+4. Сортировка: по показам/кликам/доходу/EPM.
+5. «✅ Применить и на модерацию» → для всех строк с CPC > 0: validate → PUT /update → activate, бэкап, аудит. Строки с `0.0000` пропускаются.
+
+### 5.5 Гард
+`/root/kadam-buy-guard-v1.py` (cron каждую минуту):
+- активная РК с `spend ≥ $0.20` и `ROI < 0` → пауза;
+- на новый день → retest, если включён в настройках;
+- при активном тесте пауза пропускается, пока не выполнены критерии;
+- состояние: `/var/lib/kadam-buy-guard-v1.json`, лог `/var/log/kadam-buy-guard-v1.log`.
+
+Пороги и тест читаются из БД, поэтому UI и гард не расходятся.
+
+---
+
+## 6. JS-трекинг
+
+- `click.php` пишет клик в `clicks` и выставляет cookies `vf_click` (= click_id) и `vf_site` (= c1) перед редиректом на сайт.
+- JS-сниппет (`site-tools/js-detect.js`) читает `c1/c2` из URL, а при их отсутствии — из cookies, и шлёт события:
+  - локально: `/js-event.php` на домене;
+  - централизованно для доменов без локального сайта: `https://pornfluxx.ru/js-event.php` (шаблон `site-tools/js-detect-central.js.tpl`).
+- События: `js_ready` (ставит `clicks.js=1` по click_ref), `page_view`, `video_watch10` (10 секунд реально играющего видео при видимой вкладке).
+- Блок кода лежит в `ad_blocks` как `JS_detect`, маппинг `ad_block_pages(page_key='all')` обязателен.
+
+---
+
+## 7. Деплой, проверки, откат
+
+- Пользователь `dagi` не может писать в прод и читать MySQL напрямую. Деплой — через `su -c`, пароль берётся из `/home/dagi/.config/dagi/root.pass` и никуда не печатается.
+- Перед каждым изменением: бэкап файла в `/root/backup-*` и/или `mysqldump`; после — `php -l`, тесты, живой `curl`.
+- Быстрая проверка:
+  ```bash
+  cd /home/dagi/work/fapacrm-repo
+  php tests/BuySuggestTest.php && php tests/BuyControlTest.php && php tests/PublisherFilterTest.php
+  python3 tools/kadam-buy-guard-v1.py --self-test
+  curl -s -K /home/dagi/.config/dagi/fapacrm.curlrc -o /dev/null -w 'finance=%{http_code}\n' 'https://pornfluxx.ru/fapacrm/menu.php?page=finance'
+  curl -s -K /home/dagi/.config/dagi/fapacrm.curlrc 'https://pornfluxx.ru/fapacrm/api_buy_console.php?action=account_geo&days=7' | python3 -c 'import sys,json;d=json.load(sys.stdin);print("countries",len(d["data"]["countries"] if "data" in d else d["countries"]))'
+  ```
+- Откат: вернуть файл из `/root/backup-<метка>/`, восстановить SQL-дамп, при необходимости вернуть старый гард из git. Все изменения закоммичены; `git log --oneline -30` — карта правок.
+
+---
+
+## 8. Известные ограничения
+
+- `analfluxtube.ru` сейчас DNS → `169.58.162.156`, TCP 80/443 открыты, но HTTPS падает с `TLS alert: unrecognized name`, HTTP отдаёт пусто. На нашем сервере нет vhost/файлов этого домена. Таблицы `clicks`/`landing_events`, гранты и центральный JS-приёмник подготовлены; живые метрики появятся, когда origin начнёт отдавать сайт.
+- Per-publisher доход в сети отсутствует: колонка «Наш доход» на паблишерах — оценка `~` по доле уник. JS-посетителей в доходе дома.
+- Реальные ставки в Kadam при проверках не менялись: WRITE-кнопки тестировались только на валидации/отклонении. Перед массовым применением — бэкап и решение оператора.
+- MyBid не отдаёт доход по стране для всех доменов; где атрибуции нет, показывается «н/д», а не выдуманное число.
+- Kadam country-срез округляет суммы до $0.01, поэтому итог по строкам может отличаться от general-итога РК.
+
+---
+
+## 9. Полезные факты
+
+- Kadam `PUT /campaigns/{id}/bid` делает **merge**, поэтому все изменения ставок идут через `PUT /campaigns/{id}/update` после `POST /campaigns/validate`.
+- Минимальная ставка Kadam `$0.0001`; `$0.00001` отвергается валидацией.
+- Статусы Kadam: `0` пауза, `10` активна, `200` модерация, `140` проблема модерации; после update РК уходит в модерацию на несколько минут.
+- `POST /campaigns` с `perPage=500` забирает все ~385 кампаний аккаунта одним запросом — это текущий способ get-списка.
+- `filters.campaignId` у Kadam только одиночный, поэтому фильтрация по нашим 23 РК делается локально.
+- CSRF в CRM — поле `_csrf`; curl-проверки POST требуют `-c/-b cookiejar`.
