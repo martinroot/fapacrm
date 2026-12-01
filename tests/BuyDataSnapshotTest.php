@@ -56,4 +56,17 @@ $tz = new DateTimeZone('+03:00');
 t($epoch['from'] === (new DateTimeImmutable('2026-11-25 00:00:00', $tz))->getTimestamp(), 'epoch boundary honors UTC+03');
 t($epoch['to_exclusive'] === (new DateTimeImmutable('2026-12-02 00:00:00', $tz))->getTimestamp(), 'exclusive epoch boundary');
 t(BuyDataSnapshot::timezoneOffsetHours('UTC+03:00') === 3, 'Kadam timezone offset');
+t(method_exists(BuyDataSnapshot::class, 'windowForDates'), 'explicit selected date range normalizer exists');
+$custom = BuyDataSnapshot::windowForDates('2026-11-25', '2026-12-01', 'UTC+03:00');
+t(($custom['from'] ?? '') === '2026-11-25' && ($custom['to_exclusive'] ?? '') === '2026-12-02', 'selected inclusive date range becomes half-open');
+t(BuyDataSnapshot::providerInclusiveEnd($custom) === '2026-12-01', 'selected range adapts to inclusive API end');
+try { BuyDataSnapshot::windowForDates('2026-12-02','2026-12-01','UTC+03:00'); t(false,'reject reversed selected range'); }
+catch (InvalidArgumentException $e) {}
+t(method_exists(BuyDataSnapshot::class, 'requestedWindow'), 'request boundary selects explicit dates or bounded fallback days');
+$requested = BuyDataSnapshot::requestedWindow('2026-11-25','2026-12-01',7,'UTC+03:00');
+t(($requested['from'] ?? '') === '2026-11-25' && ($requested['to_exclusive'] ?? '') === '2026-12-02', 'requested date range wins over fallback');
+$fallback = BuyDataSnapshot::requestedWindow('','',3,'UTC+03:00',new DateTimeImmutable('2026-12-01T12:00:00+03:00'));
+t(($fallback['from'] ?? '') === '2026-11-29' && ($fallback['to_exclusive'] ?? '') === '2026-12-02', 'fallback uses selected number of local days');
+try { BuyDataSnapshot::requestedWindow('2026-11-25','',7,'UTC+03:00'); t(false,'reject incomplete requested range'); }
+catch (InvalidArgumentException $e) {}
 echo "PASS BuyDataSnapshot\n";

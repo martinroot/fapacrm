@@ -18,6 +18,9 @@ declare(strict_types=1);
 csrf_check();
 $db = db_connect();
 require_once __DIR__ . '/../lib/connectors/MyBidMcp.php';
+require_once __DIR__ . '/../lib/BuyDataSnapshot.php';
+require_once __DIR__ . '/../lib/BuyClickMetrics.php';
+require_once __DIR__ . '/../lib/PublisherMetrics.php';
 
 if (!function_exists('fg_h')) {
   function fg_h($v): string { return htmlspecialchars((string)$v, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'); }
@@ -43,9 +46,13 @@ function fg_curl_json(string $url, string $token, ?array $body = null): array {
 }
 
 $domainId = req_int('domain_id', 0);
-
-
-$day = gmdate('Y-m-d');
+$campaignId = req_int('campaign_id', 0);
+$days = min(30, max(1, req_int('days', 7)));
+$requestedFrom = req_str('from', ''); $requestedTo = req_str('to', '');
+try { $window = BuyDataSnapshot::requestedWindow($requestedFrom, $requestedTo, $days, 'UTC+03:00'); } catch (InvalidArgumentException $e) { echo '<div class="alert alert-warning m-3">' . fg_h($e->getMessage()) . '</div>'; return; }
+$days = (int)(new DateTimeImmutable($window['from'], new DateTimeZone('UTC')))->diff(new DateTimeImmutable($window['to_exclusive'], new DateTimeZone('UTC')))->days;
+$day = $window['from'];
+$toInclusive = BuyDataSnapshot::providerInclusiveEnd($window);
 
 if ($domainId <= 0) {
   // Открываем сразу конечную страницу первого домена с активной РК.
@@ -59,17 +66,30 @@ if ($domainId <= 0) {
   return;
 }
 
-$domain = null;
-if ($domainId > 0) {
-  $q = $db->query('SELECT id, domain, db_name FROM crm_domains WHERE id=' . (int)$domainId . ' LIMIT 1');
-  if ($q) $domain = $q->fetch_assoc();
+$registry = db_all($db, "SELECT d.id AS domain_id,c.campaign_id
+                          FROM crm_domains d JOIN crm_buy_campaigns c ON c.domain_id=d.id
+                          WHERE d.status='live' AND c.is_enabled=1");
+try {
+  $scope = BuyDataSnapshot::resolveCampaignScope($domainId, $campaignId, $registry);
+} catch (InvalidArgumentException $e) {
+  echo '<div class="alert alert-warning m-3">' . fg_h($e->getMessage()) . '</div>'; return;
 }
+$domainId = (int)$scope['domain_id'];
+$cid = (int)$scope['campaign_id'];
+$q = $db->query('SELECT id,domain,db_name FROM crm_domains WHERE id=' . $domainId . " AND status='live' LIMIT 1");
+$domain = $q ? $q->fetch_assoc() : null;
 if (!$domain) { echo '<div class="alert alert-warning m-3">Домен не найден.</div>'; return; }
-
-$cid = 0;
-$q = $db->query('SELECT campaign_id FROM crm_buy_campaigns WHERE domain_id=' . (int)$domainId . ' AND is_enabled=1 LIMIT 1');
-if ($q && ($x = $q->fetch_row())) $cid = (int)$x[0];
-if ($cid <= 0) { echo '<div class="alert alert-warning m-3">Активная РК домена в реестре не найдена.</div>'; return; }
+$algorithmSettings = [
+  'min_spend'=>0.20,'max_loss_pct'=>0.00,'retest_enabled'=>1,'top_countries_limit'=>10,
+  'coef_cpc'=>0.5,'coef_epm'=>1.0,'max_ads_per_user'=>20,'max_loss_usd'=>null,'max_bid_override'=>null,
+];
+$settingsStmt = $db->prepare('SELECT min_spend,max_loss_pct,retest_enabled,top_countries_limit,coef_cpc,coef_epm,max_ads_per_user,max_loss_usd,max_bid_override FROM crm_buy_algorithm_settings WHERE campaign_id=? AND domain_id=? LIMIT 1');
+if ($settingsStmt) {
+  $settingsStmt->bind_param('ii', $cid, $domainId);
+  if ($settingsStmt->execute() && ($settingsRow = $settingsStmt->get_result()->fetch_assoc()))
+    $algorithmSettings = array_merge($algorithmSettings, $settingsRow);
+  $settingsStmt->close();
+}
 
 $token = '';
 $q = $db->query("SELECT params_json FROM crm_cron_jobs WHERE connector='kadam_cost_v1' AND is_enabled=1 ORDER BY updated_at DESC LIMIT 1");
@@ -83,12 +103,16 @@ $api = 'https://partners.kadam.net/api/v1';
 $camp = fg_curl_json($api . '/campaigns/' . $cid, $token);
 $stats = fg_curl_json($api . '/stats/extended', $token, [
   'campaignIds' => [$cid], 'perPage' => 500, 'pathIds' => [130],
-  'filters' => ['dateFrom' => $day, 'dateTo' => $day, 'timezone' => 0],
+  'filters' => ['dateFrom' => $window['from'], 'dateTo' => $toInclusive, 'timezone' => BuyDataSnapshot::timezoneOffsetHours($window['timezone'])],
 ]);
 
 // Паблишеры (site/placement) из Kadam — для второй вкладки.
 $sitesResp = fg_curl_json($api . '/stats/sites', $token, [
-  'page' => 1, 'perPage' => 100, 'filters' => ['campaignIds' => [$cid], 'view' => 'all'],
+  'page' => 1, 'perPage' => 100, 'filters' => [
+    'campaignIds' => [$cid], 'view' => 'all',
+    'dateFrom' => $window['from'], 'dateTo' => $toInclusive,
+    'timezone' => BuyDataSnapshot::timezoneOffsetHours($window['timezone']),
+  ],
 ]);
 $sitesData = $sitesResp['json']['data'] ?? [];
 $siteRows = [];
@@ -142,57 +166,43 @@ foreach ((array)($stats['json']['data']['rows'] ?? []) as $r) {
     'k_spend' => (float)str_replace([' ', '$'], '', (string)($r['spending'] ?? 0)),
     'k_roi' => (float)($r['ROI'] ?? 0),
     'k_ctr' => (float)($r['CTR'] ?? 0),
-    'our_clicks' => 0, 'our_visitors' => 0, 'our_js' => 0, 'our_cost' => 0.0,
+    'our_clicks' => 0, 'our_visitors' => 0, 'our_js' => 0, 'our_cost' => null,
     'taco_rev' => 0.0, 'taco_imp' => 0,
   ];
 }
 
-// Наши клики: код страны хранится в `country`, fallback — c3 (макрос Kadam)
+// Наши клики за тот же UTC+03 window: один источник clicks, метрики агрегируются по click_id.
 $clone = (string)$domain['db_name'];
-$cloneClickErr = false;
+$cloneClickErr = false; $clickRows = []; $clickMeta = ['status'=>'missing','fetched_at'=>gmdate(DATE_ATOM),'coverage'=>0.0];
 if ($clone !== '' && preg_match('/^[A-Za-z0-9_]+$/', $clone)) {
+  $bounds = BuyDataSnapshot::epochWindow($window);
   try {
-    $q = $db->query("SELECT UPPER(COALESCE(NULLIF(country,''),c3)) cc, COUNT(*) n,
-                            ROUND(SUM(cost),6) cost, SUM(js>0) live,
-                            COUNT(DISTINCT click_id) visitors,
-                            COUNT(DISTINCT CASE WHEN js>0 THEN click_id END) js_visitors
+    $q = $db->query("SELECT c1,UPPER(COALESCE(NULLIF(country,''),NULLIF(c3,''))) cc,
+                            click_id,js,page_views,watch10,watch_sec,cost,revenue
                        FROM `$clone`.clicks
-                      WHERE ts >= UTC_DATE() AND campaign_id='" . $db->real_escape_string((string)$cid) . "'
-                      GROUP BY cc");
-  } catch (Throwable $e) { $q = false; $cloneClickErr = true; }
-  if ($q) while ($x = $q->fetch_assoc()) {
-    $cc = strtoupper(trim((string)$x['cc']));
-    if ($cc === '') continue;
-    if (!isset($rows[$cc])) $rows[$cc] = [
-      'cc'=>$cc,'kid'=>(int)($ccToId[$cc] ?? 0),'title'=>$cc,'k_views'=>0,'k_clicks'=>0,
-      'k_spend'=>0.0,'k_roi'=>0.0,'k_ctr'=>0.0,'our_clicks'=>0,'our_visitors'=>0,'our_js'=>0,'our_cost'=>0.0,
-      'taco_rev'=>0.0,'taco_imp'=>0,
-    ];
-    $rows[$cc]['our_clicks'] = (int)$x['n'];
-    $rows[$cc]['our_visitors'] = (int)($x['visitors'] ?? 0);
-    $rows[$cc]['our_js'] = (int)($x['js_visitors'] ?? 0);
-    $rows[$cc]['our_cost'] = (float)$x['cost'];
-  }
+                      WHERE ts>=FROM_UNIXTIME(" . (int)$bounds['from'] . ")
+                        AND ts<FROM_UNIXTIME(" . (int)$bounds['to_exclusive'] . ")
+                        AND campaign_id='" . $db->real_escape_string((string)$cid) . "'");
+    if ($q === false) { $cloneClickErr = true; $clickMeta['status']='error'; $clickMeta['error_code']='CLICK_QUERY_FAILED'; }
+    else {
+      while ($x = $q->fetch_assoc()) $clickRows[] = $x;
+      $clickMeta = ['status'=>'ok','fetched_at'=>gmdate(DATE_ATOM),'coverage'=>1.0];
+    }
+  } catch (Throwable $e) { $cloneClickErr = true; $clickMeta['status']='error'; $clickMeta['error_code']='CLICK_QUERY_FAILED'; }
 }
-
-// Метрики по паблишерам из наших кликов: c1 = site_id из макроса Kadam.
-$pubOur = [];
-if ($clone !== '' && preg_match('/^[A-Za-z0-9_]+$/', $clone)) {
-  try {
-    $q = $db->query("SELECT c1, COUNT(*) n, SUM(js>0) js_ok, ROUND(SUM(cost),6) cost,
-                            ROUND(SUM(revenue),6) rev
-                       FROM `$clone`.clicks
-                      WHERE ts >= UTC_DATE() AND campaign_id='" . $db->real_escape_string((string)$cid) . "'
-                        AND c1<>'' GROUP BY c1");
-  } catch (Throwable $e) { $q = false; }
-  if ($q) while ($x = $q->fetch_assoc()) {
-    $pubOur[(string)$x['c1']] = [
-      'clicks' => (int)$x['n'], 'js_ok' => (int)$x['js_ok'],
-      'js_pct' => (int)$x['n'] > 0 ? round((int)$x['js_ok'] / (int)$x['n'] * 100, 1) : 0.0,
-      'cost' => (float)$x['cost'], 'rev' => (float)$x['rev'],
-    ];
-  }
+$clickByCountry = BuyClickMetrics::byCountry($clickRows);
+foreach ($clickByCountry as $cc=>$m) {
+  if (!isset($rows[$cc])) $rows[$cc] = [
+    'cc'=>$cc,'kid'=>(int)($ccToId[$cc] ?? 0),'title'=>$cc,'k_views'=>0,'k_clicks'=>0,
+    'k_spend'=>0.0,'k_roi'=>0.0,'k_ctr'=>0.0,'our_clicks'=>0,'our_visitors'=>0,'our_js'=>0,'our_cost'=>null,
+    'taco_rev'=>0.0,'taco_imp'=>0,
+  ];
+  $rows[$cc]['our_clicks'] = (int)$m['click_rows'];
+  $rows[$cc]['our_visitors'] = (int)$m['visitors'];
+  $rows[$cc]['our_js'] = (int)$m['js_unique'];
+  $rows[$cc]['our_cost'] = $m['cost'];
 }
+$pubOur = PublisherMetrics::byPublisher($clickRows);
 
 // Глубина: VibeMetrics считает её по домену, связи паблишер↔сессия нет.
 $vmDepth = null;
@@ -203,39 +213,42 @@ if ($q && ($x = $q->fetch_row())) {
   if (is_array($vmMeta)) $vmDepth = $vmMeta['depth'] ?? null;
 }
 
-// Доход по стране: Takoloco отдаёт Code2; MyBid MCP — country.
+// Доход по стране за то же UTC+03 window: MyBid tag домена + Takoloco zone.
+$tacoByCc = [];
 $q = $db->query("SELECT params_json FROM crm_cron_jobs WHERE connector='tacoloco_revenue'
                   AND domain_id=" . (int)$domainId . " AND is_enabled=1 LIMIT 1");
-$tacoOn = false;
 if ($q && ($x = $q->fetch_row())) {
   $tp = json_decode((string)$x[0], true);
   $ttoken = (string)($tp['token'] ?? '');
   $base = rtrim((string)($tp['base_url'] ?? 'https://api.tacolo.co'), '/');
   if ($ttoken !== '') {
-    $tacoOn = true;
     $u = $base . '/publisher/v1/statistics/push/country?' . http_build_query(
-      ['startDate' => $day, 'endDate' => $day, 'token' => $ttoken], '', '&', PHP_QUERY_RFC3986);
+      ['startDate' => $window['from'], 'endDate' => $toInclusive, 'token' => $ttoken], '', '&', PHP_QUERY_RFC3986);
     $t = fg_curl_json($u, '', null);
-    foreach ((array)($t['json']['data'] ?? $t['json'] ?? []) as $one) {
-      if (!is_array($one)) continue;
-      $cc = strtoupper((string)($one['Code2'] ?? ''));
-      if ($cc === '' || !isset($rows[$cc])) continue;
-      $rows[$cc]['taco_rev'] += (float)($one['Revenue'] ?? 0);
-      $rows[$cc]['taco_imp'] += (int)($one['Impressions'] ?? 0);
+    if ($t['http'] >= 200 && $t['http'] < 300) {
+      foreach ((array)($t['json']['data'] ?? $t['json'] ?? []) as $one) {
+        if (!is_array($one)) continue;
+        $cc = strtoupper((string)($one['Code2'] ?? ''));
+        if ($cc === '') continue;
+        if (!isset($rows[$cc])) $rows[$cc] = [
+          'cc'=>$cc,'kid'=>(int)($ccToId[$cc] ?? 0),'title'=>$cc,'k_views'=>0,'k_clicks'=>0,
+          'k_spend'=>0.0,'k_roi'=>0.0,'k_ctr'=>0.0,'our_clicks'=>0,'our_visitors'=>0,'our_js'=>0,'our_cost'=>null,
+          'taco_rev'=>0.0,'taco_imp'=>0,
+        ];
+        $rows[$cc]['taco_rev'] += (float)($one['Revenue'] ?? 0);
+        $rows[$cc]['taco_imp'] += (int)($one['Impressions'] ?? 0);
+        $tacoByCc[$cc] = true;
+      }
     }
   }
 }
 
-// Доход по стране из MyBid MCP: реальный money по tag_id и разрезу country.
 $mybidByCc = []; $mybidImprByCc = [];
-$q = $db->query("SELECT params_json FROM crm_cron_jobs WHERE connector='mybid_revenue_tag'
-                  AND domain_id=" . (int)$domainId . " AND is_enabled=1 LIMIT 1");
-if ($q && ($x = $q->fetch_row()) && MyBidMcp::available()) {
-  $mp = json_decode((string)$x[0], true);
-  $tagId = MyBidMcp::tagId((string)($mp['tag_name'] ?? ''));
-  if ($tagId > 0) {
+if (MyBidMcp::available()) {
+  $tagId = MyBidMcp::tagId(strtolower((string)$domain['domain']));
+  if ($tagId !== null) {
     try {
-      $rep = MyBidMcp::report($tagId, $day, ['country']);
+      $rep = MyBidMcp::reportRange($tagId, $window['from'], $toInclusive, ['country']);
       foreach (($rep['rows'] ?? []) as $row) {
         $cc = strtoupper((string)($row['country'] ?? ''));
         if ($cc !== '') {
@@ -248,14 +261,11 @@ if ($q && ($x = $q->fetch_row()) && MyBidMcp::available()) {
 }
 
 // Доход домена целиком (MyBid и др.) — без разбивки по странам
-$domainRev = 0.0;
-$q = $db->query("SELECT ROUND(SUM(amount),6) FROM crm_finance_daily
-                  WHERE domain_id=" . (int)$domainId . " AND kind='revenue' AND d='" . $day . "'");
-if ($q && ($x = $q->fetch_row())) $domainRev = (float)$x[0];
-
-$guardState = [];
-$rawState = @file_get_contents('/var/lib/kadam-buy-guard-v1.json');
-if ($rawState !== false) { $gs = json_decode($rawState, true); if (is_array($gs)) $guardState = $gs[(string)$cid] ?? []; }
+$domainRev = null;
+$q = $db->query("SELECT ROUND(SUM(amount),6),COUNT(*) FROM crm_finance_daily
+                  WHERE domain_id=" . (int)$domainId . " AND kind='revenue' AND d>='" . $db->real_escape_string($window['from'])
+                  . "' AND d<'" . $db->real_escape_string($window['to_exclusive']) . "'");
+if ($q && ($x = $q->fetch_row()) && (int)$x[1] > 0) $domainRev = (float)$x[0];
 
 $kTotalSpend = 0.0; $kTotalClicks = 0.0; $kTotalViews = 0.0;
 $ourTotalVisitors = 0; $ourTotalJs = 0; $ourTotalCost = 0.0;
@@ -288,24 +298,23 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
     <b>⚙️ Управление закупом · <?= fg_h($domain['domain']) ?> · РК <?= (int)$cid ?></b>
     <?= fg_badge($statusLabel, $status === 10 ? 'success' : 'warning') ?>
     <?= fg_badge('Kadam $' . fg_num($kTotalSpend, 4), 'primary') ?>
-    <?= fg_badge('доход $' . fg_num($domainRev, 4), $domainRev > 0 ? 'success' : 'danger') ?>
-    <?= fg_badge('JS ' . ($clkAll = array_sum(array_column($pubOur, 'js_ok'))) . '/' . (int)array_sum(array_column($pubOur, 'clicks')), 'info') ?>
+    <?= fg_badge('доход ' . ($domainRev === null ? 'н/д' : '$' . fg_num($domainRev, 4)), $domainRev !== null && $domainRev > 0 ? 'success' : 'secondary') ?>
+    <?= fg_badge('JS-ID ' . array_sum(array_column($pubOur, 'js_unique')) . '/' . array_sum(array_column($pubOur, 'visitors')), 'info') ?>
     <a class="btn btn-sm btn-outline-secondary" href="menu.php?page=finance">← Finance</a>
     <span class="small text-secondary" id="gcUpdated"></span>
   </div>
   <div class="card-body p-2">
     <div class="row g-2 small align-items-end">
-      <div class="col-auto">
-        <label class="form-label mb-0">Период</label>
-        <select id="gcDays" class="form-select form-select-sm" style="width:110px">
-          <option value="1">1 день</option><option value="3">3 дня</option>
-          <option value="7" selected>7 дней</option><option value="14">2 недели</option><option value="30">30 дней</option>
-        </select>
-      </div>
+      <form method="get" action="menu.php" class="col-auto d-flex align-items-end gap-1">
+        <input type="hidden" name="page" value="finance_geo"><input type="hidden" name="domain_id" value="<?= (int)$domainId ?>"><input type="hidden" name="campaign_id" value="<?= (int)$cid ?>"><input type="hidden" name="sort" value="<?= fg_h($sortBy) ?>">
+        <label class="form-label mb-0">UTC+03 · from</label><input id="gcFrom" type="date" name="from" value="<?= fg_h($window['from']) ?>" class="form-control form-control-sm" style="width:145px">
+        <label class="form-label mb-0">to</label><input id="gcTo" type="date" name="to" value="<?= fg_h($toInclusive) ?>" class="form-control form-control-sm" style="width:145px">
+        <button class="btn btn-sm btn-outline-secondary">Применить</button>
+      </form>
     </div>
     <div class="mt-1 small d-flex align-items-center gap-2">
       <label class="mb-0">Сортировка:</label>
-      <select class="form-select form-select-sm" style="width:160px" onchange="location.href='menu.php?page=finance_geo&domain_id=<?= (int)$domainId ?>&sort='+this.value">
+      <select class="form-select form-select-sm" style="width:160px" onchange="location.href='menu.php?page=finance_geo&domain_id=<?= (int)$domainId ?>&campaign_id=<?= (int)$cid ?>&from=<?= fg_h($window['from']) ?>&to=<?= fg_h($toInclusive) ?>&sort='+this.value">
         <?php foreach (['views'=>'по показам','clicks'=>'по кликам Kadam','spend'=>'по расходу','visitors'=>'по посетителям','js'=>'по JS'] as $sk=>$sl): ?>
           <option value="<?= $sk ?>" <?= $sk === $sortBy ? 'selected' : '' ?>><?= $sl ?></option>
         <?php endforeach; ?>
@@ -316,11 +325,29 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
       <button id="gcAccountBtn" class="btn btn-sm btn-outline-dark" onclick="geoToggleAccount()">🌐 Весь аккаунт</button>
       <label class="small text-secondary align-self-center mb-0">EPM &gt;</label>
       <input id="gcMinEpm" class="form-control form-control-sm" style="width:85px" value="0" title="только строки с EPM больше порога; 0 = без фильтра" onchange="geoRefresh(1)">
-      <a class="btn btn-sm btn-outline-dark" href="menu.php?page=finance_publishers&domain_id=<?= (int)$domainId ?>">🎯 Паблишеры ↗</a>
+      <a class="btn btn-sm btn-outline-dark" href="menu.php?page=finance_publishers&domain_id=<?= (int)$domainId ?>&campaign_id=<?= (int)$cid ?>&from=<?= fg_h($window['from']) ?>&to=<?= fg_h($toInclusive) ?>">🎯 Паблишеры ↗</a>
       <span id="gcMode" class="small text-secondary align-self-center"></span>
-      <a class="btn btn-sm btn-outline-dark" href="menu.php?page=manual_bids">✍️ Ручные ставки</a>
+      <a class="btn btn-sm btn-outline-dark" href="menu.php?page=manual_bids&domain_id=<?= (int)$domainId ?>&campaign_id=<?= (int)$cid ?>&from=<?= fg_h($window['from']) ?>&to=<?= fg_h($toInclusive) ?>">✍️ Ручные ставки</a>
     </div>
     <div id="gcMsg" class="mt-2 small"></div>
+    <form id="gcCapsForm" class="mt-2 border-top pt-2" onsubmit="return false" data-max-loss-usd="<?= $algorithmSettings['max_loss_usd'] === null ? '' : fg_num($algorithmSettings['max_loss_usd'], 2, '.', '') ?>" data-max-bid-override="<?= $algorithmSettings['max_bid_override'] === null ? '' : fg_num($algorithmSettings['max_bid_override'], 6, '.', '') ?>">
+      <input type="hidden" name="domain_id" value="<?= (int)$domainId ?>">
+      <input type="hidden" name="campaign_id" value="<?= (int)$cid ?>">
+      <input type="hidden" name="min_spend" value="<?= fg_num($algorithmSettings['min_spend'], 2, '.', '') ?>">
+      <input type="hidden" name="max_loss_pct" value="<?= fg_num($algorithmSettings['max_loss_pct'], 2, '.', '') ?>">
+      <input type="hidden" name="top_countries_limit" value="<?= (int)$algorithmSettings['top_countries_limit'] ?>">
+      <input type="hidden" name="coef_cpc" value="<?= fg_num($algorithmSettings['coef_cpc'], 5, '.', '') ?>">
+      <input type="hidden" name="coef_epm" value="<?= fg_num($algorithmSettings['coef_epm'], 5, '.', '') ?>">
+      <input type="hidden" name="max_ads_per_user" value="<?= (int)$algorithmSettings['max_ads_per_user'] ?>">
+      <input type="hidden" name="retest_enabled" value="<?= (int)$algorithmSettings['retest_enabled'] ?>">
+      <div class="d-flex flex-wrap align-items-end gap-2 small">
+        <div><label class="mb-0">Автостоп: дневной net loss $ (UTC+03)</label><input name="max_loss_usd" type="number" min="0.01" max="1000" step="0.01" class="form-control form-control-sm" style="width:150px" value="<?= $algorithmSettings['max_loss_usd'] === null ? '' : fg_num($algorithmSettings['max_loss_usd'], 2, '.', '') ?>"></div>
+        <div><label class="mb-0">Макс. CPC пилота $</label><input name="max_bid_override" type="number" min="0.000001" max="10" step="0.000001" class="form-control form-control-sm" style="width:150px" value="<?= $algorithmSettings['max_bid_override'] === null ? '' : fg_num($algorithmSettings['max_bid_override'], 6, '.', '') ?>"></div>
+        <button type="button" class="btn btn-sm btn-outline-primary" onclick="geoSaveCaps()">Сохранить лимиты</button>
+        <span class="text-secondary">CPC пилота: строго &gt;0.0001 и ≤0.0002; net loss = расход минус подтверждённый доход. Неполный доход → HOLD.</span>
+      </div>
+      <div id="gcCapMsg" class="small mt-1"></div>
+    </form>
   </div>
 </div>
 
@@ -354,17 +381,13 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
 </div>
 
 <div class="alert alert-light border small" id="geoAlert">
-  <b>Алгоритм закупа:</b> активная РК с расходом ≥ $0.20 и отрицательным ROI → гард ставит на паузу;
-  на следующий день — retest. Сейчас:
-  <?php if ($guardState): ?>
-    off_day=<b><?= fg_h($guardState['off_day'] ?? '—') ?></b>,
-    spend_at_off=$<?= fg_num($guardState['cost'] ?? 0, 4) ?>,
-    rev=$<?= fg_num($guardState['rev'] ?? 0, 4) ?>,
-    resume_spend=$<?= fg_num($guardState['resume_spend'] ?? 0, 4) ?>.
-  <?php else: ?>состояние гарда для этой РК пустое (пауз не было).<?php endif; ?>
-  Лимиты: день $<?= fg_num($campData['dayMoneyLimit'] ?? 0, 2) ?>,
-  всего $<?= fg_num($campData['commonMoneyLimit'] ?? 0, 2) ?>,
-  кликов/день <?= fg_num($campData['dayClickLimit'] ?? 0, 0) ?>.
+  <b>Автостоп Kadam:</b>
+  <?php if ($algorithmSettings['max_loss_usd'] !== null): ?>
+    дневной чистый убыток ≥ <b>$<?= fg_num($algorithmSettings['max_loss_usd'], 2) ?></b> по UTC+03; требуется полный свежий доход.
+  <?php else: ?>
+    legacy: расход ≥ $0.20 и ROI<0 → пауза; на следующий день — retest.
+  <?php endif; ?>
+  Лимиты Kadam: день $<?= fg_num($campData['dayMoneyLimit'] ?? 0, 2) ?>, всего $<?= fg_num($campData['commonMoneyLimit'] ?? 0, 2) ?>, кликов/день <?= fg_num($campData['dayClickLimit'] ?? 0, 0) ?>.
 </div>
 
 <ul class="nav nav-tabs mb-3" role="tablist">
@@ -393,7 +416,7 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
 <?php if (!$rows): ?>
   <tr><td colspan="18" class="text-center text-secondary">Нет данных за <?= fg_h($day) ?> — проверь статус РК и API Kadam.</td></tr>
 <?php endif; ?>
-<?php $sumRev = 0.0; $sumMonImpr = 0.0; foreach ($rows as $cc => $r):
+<?php $sumRev = 0.0; $sumMonImpr = 0.0; $geoRevenueComplete = true; foreach ($rows as $cc => $r):
   $bid = null;
   if ($r['kid'] > 0 && isset($bidByCountry[$r['kid']])) $bid = $bidByCountry[$r['kid']];
   elseif ($cc !== '' ) foreach ($bidByCountry as $bd) { /* ставки без id страны не привязать */ break; }
@@ -402,24 +425,25 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
   if ($bid !== null && $bid['bid'] > 0 && $bid['bid'] < 0.0001) $signals[] = fg_badge('ниже порога аукциона', 'warning');
   if ($r['our_visitors'] > 0 && $r['our_js'] === 0) $signals[] = fg_badge('JS не сработал', 'danger');
   if (!$signals) $signals[] = fg_badge('норма', 'success');
-  $mbRev = $mybidByCc[$r['cc']] ?? null;
-  $revCountry = (float)($r['taco_rev'] ?? 0) + (float)($mbRev ?? 0);
-  $revSrc = ($tacoOn ? 'Taco ' : '') . ($mbRev !== null ? 'MyBid' : '');
-  $hasRev = ($mbRev !== null || $tacoOn);
-  if ($r['our_visitors'] > 0 && !$hasRev) $signals[] = fg_badge('нет geo-дохода', 'secondary');
+  $rowRevenue = (float)($r['taco_rev'] ?? 0) + (float)($mybidByCc[$r['cc']] ?? 0);
+  $hasRev = isset($tacoByCc[$r['cc']]) || array_key_exists($r['cc'], $mybidByCc);
+  if ($r['k_spend'] > 0 && !$hasRev) $geoRevenueComplete = false;
+  $revSrc = (isset($tacoByCc[$r['cc']]) ? 'Taco ' : '') . (array_key_exists($r['cc'], $mybidByCc) ? 'MyBid' : '');
+  if ($r['k_spend'] > 0 && !$hasRev) $signals[] = fg_badge('нет geo-дохода', 'secondary');
   $monImpr = (int)($mybidImprByCc[$r['cc']] ?? 0);
   if ($monImpr <= 0) $monImpr = (float)$r['k_views'];
   $cpc = $r['k_clicks'] > 0 ? $r['k_spend'] / $r['k_clicks'] : 0.0;
   $cpm = $cpc * 1000;
-  $epm = $monImpr > 0 ? $revCountry / $monImpr * 1000 : 0.0;
-  $profit = $revCountry - $r['k_spend'];
-  $roi = $r['k_spend'] > 0 ? $profit / $r['k_spend'] * 100 : null;
-  $sumRev += $revCountry; $sumMonImpr += $monImpr;
+  $epm = $hasRev && $monImpr > 0 ? $rowRevenue / $monImpr * 1000 : null;
+  $profit = $hasRev ? $rowRevenue - $r['k_spend'] : null;
+  $roi = $hasRev && $r['k_spend'] > 0 ? $profit / $r['k_spend'] * 100 : null;
+  if ($hasRev) { $sumRev += $rowRevenue; $sumMonImpr += $monImpr; }
 ?>
 <tr data-cc="<?= fg_h(strtoupper($r['cc'])) ?>" data-kid="<?= (int)$r['kid'] ?>">
   <td title="<?= fg_h($r['title']) ?>"><b><?= fg_h($r['cc'] !== '' ? $r['cc'] : ('K' . $r['kid'])) ?></b></td>
   <td><?php if ($bid !== null): ?>
-    <input type="number" step="0.0001" min="0.0001" max="0.0215" class="form-control form-control-sm geo-bid" style="width:88px;display:inline-block;font-size:11px;padding:0 3px" value="<?= fg_num($bid['bid'], 6, '.', '') ?>" data-kid="<?= (int)$r['kid'] ?>" title="lead $<?= fg_num($bid['lead'], 4) ?> — сохраняется автоматически" onchange="geoSetBid(this)">
+    <?php $pilotMaxBid = $algorithmSettings['max_bid_override'] === null ? null : min(0.0002, (float)$algorithmSettings['max_bid_override']); ?>
+    <input type="number" step="<?= $pilotMaxBid === null ? '0.0001' : '0.000001' ?>" min="<?= $pilotMaxBid === null ? '0.0001' : '0.000101' ?>" max="<?= $pilotMaxBid === null ? '0.0215' : fg_num($pilotMaxBid, 6, '.', '') ?>" class="form-control form-control-sm geo-bid" style="width:88px;display:inline-block;font-size:11px;padding:0 3px" value="<?= fg_num($bid['bid'], 6, '.', '') ?>" data-kid="<?= (int)$r['kid'] ?>" title="lead $<?= fg_num($bid['lead'], 4) ?> — CPC пилота строго >0.0001 и не выше заданного cap; сохранение пишет полную карту" onchange="geoSetBid(this)">
     <?php else: ?><span class="text-secondary">—</span><?php endif; ?></td>
   <td data-suggest class="text-secondary">—</td>
   <td data-ads-user class="text-secondary">—</td>
@@ -429,13 +453,13 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
   <td><?= fg_num($r['k_clicks'], 0) ?></td>
   <td>$<?= fg_num($r['k_spend'], 4) ?></td>
   <td style="<?= $r['k_roi'] < 0 ? 'color:#b00;font-weight:700' : 'color:#080' ?>"><?= fg_num($r['k_roi'], 1) ?>%</td>
-  <td>$<?= fg_num($r['our_cost'], 4) ?></td>
-  <td><?= $hasRev ? '$' . fg_num($revCountry, 4) . ' <span class="text-secondary small">' . fg_h($revSrc) . '</span>' : '<span class="text-secondary" title="нет geo-атрибуции ни из MyBid, ни из Takoloco">н/д</span>' ?></td>
+  <td><?= $r['our_cost'] !== null ? '$' . fg_num($r['our_cost'], 4) : '<span class="text-secondary">н/д</span>' ?></td>
+  <td><?= $hasRev ? '$' . fg_num($rowRevenue, 4) . ' <span class="text-secondary small">' . fg_h($revSrc) . '</span>' : '<span class="text-secondary" title="нет прямой geo-атрибуции">н/д</span>' ?></td>
   <td>$<?= fg_num($cpc, 6) ?></td>
   <td>$<?= fg_num($cpm, 4) ?></td>
-  <td>$<?= fg_num($epm, 4) ?></td>
-  <td style="color:<?= $profit < 0 ? '#b00' : '#080' ?>"><?= $profit < 0 ? '−' : '' ?>$<?= fg_num(abs($profit), 4) ?></td>
-  <td style="color:<?= $roi !== null && $roi < 0 ? '#b00' : '#080' ?>"><?= $roi === null ? '—' : fg_num($roi, 1) . '%' ?></td>
+  <td><?= $epm === null ? '<span class="text-secondary">н/д</span>' : '$' . fg_num($epm, 4) ?></td>
+  <td style="color:<?= $profit !== null && $profit < 0 ? '#b00' : '#080' ?>"><?= $profit === null ? '<span class="text-secondary">н/д</span>' : (($profit < 0 ? '−' : '') . '$' . fg_num(abs($profit), 4)) ?></td>
+  <td style="color:<?= $roi !== null && $roi < 0 ? '#b00' : '#080' ?>"><?= $roi === null ? 'н/д' : fg_num($roi, 1) . '%' ?></td>
   <td><?= implode(' ', $signals) ?></td>
 </tr>
 <?php endforeach; ?>
@@ -443,12 +467,12 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
 <tfoot class="table-light">
 <tr><th>ИТОГО</th><th></th><th></th><th></th><th><?= (int)$ourTotalVisitors ?></th><th><?= (int)$ourTotalJs ?></th><th><?= fg_num($kTotalViews, 0) ?></th><th><?= fg_num($kTotalClicks, 0) ?></th>
 <th>$<?= fg_num($kTotalSpend, 4) ?></th><th></th><th>$<?= fg_num($ourTotalCost, 4) ?></th>
-<th>$<?= fg_num($domainRev, 4) ?> <span class="text-secondary small">весь домен, без geo</span></th>
+<th><?= $domainRev === null ? 'н/д' : '$' . fg_num($domainRev, 4) ?> <span class="text-secondary small">весь домен, без geo</span></th>
 <th>$<?= fg_num($kTotalClicks > 0 ? $kTotalSpend / $kTotalClicks : 0, 6) ?></th>
 <th>$<?= fg_num($kTotalClicks > 0 ? ($kTotalSpend / $kTotalClicks) * 1000 : 0, 4) ?></th>
-<th>$<?= fg_num($sumMonImpr > 0 ? $sumRev / $sumMonImpr * 1000 : 0, 4) ?></th>
-<th style="color:<?= $sumRev - $kTotalSpend < 0 ? '#b00' : '#080' ?>"><?= $sumRev - $kTotalSpend < 0 ? '−' : '' ?>$<?= fg_num(abs($sumRev - $kTotalSpend), 4) ?></th>
-<th><?= $kTotalSpend > 0 ? fg_num(($sumRev - $kTotalSpend) / $kTotalSpend * 100, 1) . '%' : '—' ?></th>
+  <th><?= $geoRevenueComplete && $sumMonImpr > 0 ? '$' . fg_num($sumRev / $sumMonImpr * 1000, 4) : 'н/д' ?></th>
+  <th><?= $geoRevenueComplete ? (($sumRev - $kTotalSpend < 0 ? '−' : '') . '$' . fg_num(abs($sumRev - $kTotalSpend), 4)) : 'н/д' ?></th>
+  <th><?= $geoRevenueComplete && $kTotalSpend > 0 ? fg_num(($sumRev - $kTotalSpend) / $kTotalSpend * 100, 1) . '%' : 'н/д' ?></th>
 <th></th></tr>
 </tfoot>
 </table>
@@ -462,7 +486,7 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
 <div class="alert alert-warning m-3">Наши клики по этой БД недоступны CRM-пользователю — показываем только данные Kadam.</div>
 <?php endif; ?>
 <div class="small text-secondary px-3 pb-3">
-  Расход Kadam — из <code>/stats/extended pathIds=[130]</code>, UTC. Наши клики и расход — из <code><?= fg_h($clone) ?>.clicks</code> с макросов <code>country/c3</code> и <code>c4(cpc)</code>.
+  Расход Kadam — из <code>/stats/extended pathIds=[130]</code>, окно <?= fg_h($window['from']) ?>…<?= fg_h($toInclusive) ?> UTC+03. Наши клики и расход — из <code><?= fg_h($clone) ?>.clicks</code>, те же timestamp bounds, уникальные метрики по <code>click_id</code>.
   Доход по стране: MyBid MCP (`run_report` с разрезами tag_id + country) и Takoloco, где есть зоны. Где geo-атрибуции нет — честно «н/д».
   Kadam округляет суммы в country-срезе до $0.01, поэтому итог по строкам может отличаться от general-итога РК.
 </div>
@@ -471,6 +495,8 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
 const GEO_API = 'api_buy_console.php';
 const GEO_DID = <?= (int)$domainId ?>;
 const GEO_CSRF = <?= json_encode(csrf_token()) ?>;
+const GEO_CAP_FORM = document.getElementById('gcCapsForm');
+const GEO_CAPS = {maxLossUsd:GEO_CAP_FORM?.dataset.maxLossUsd || null,maxBid:GEO_CAP_FORM?.dataset.maxBidOverride || null};
 const GEO_CID = <?= (int)$cid ?>;
 let GEO_ROWS = [], GEO_ACCOUNT = false;
 const geoEsc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -488,8 +514,10 @@ function geoMsg(text, ok) {
 async function geoSetBid(input) {
   const kid = input.dataset.kid;
   const bid = Number(input.value);
-  if (!(bid >= 0.0001 && bid <= 0.0215)) {
-    geoMsg('ставка вне диапазона 0.0001..0.0215', false);
+  const pilotMax = GEO_CAPS.maxBid === null ? null : Math.min(0.0002, Number(GEO_CAPS.maxBid));
+  const validBid = pilotMax === null ? (bid >= 0.0001 && bid <= 0.0215) : (Number.isFinite(bid) && bid > 0.0001 && bid <= pilotMax);
+  if (!validBid) {
+    geoMsg(pilotMax === null ? 'ставка вне диапазона 0.0001..0.0215' : 'для пилота CPC должен быть >0.0001 и ≤' + pilotMax, false);
     input.style.borderColor = '#dc2626';
     return;
   }
@@ -505,6 +533,24 @@ async function geoSetBid(input) {
     if (r.success) setTimeout(() => { input.style.borderColor = ''; }, 2500);
   } catch (e) { input.style.borderColor = '#dc2626'; geoMsg(e.message, false); }
 }
+async function geoSaveCaps() {
+  const form = document.getElementById('gcCapsForm');
+  const fd = new FormData(form);
+  fd.set('action', 'save_algorithm');
+  fd.set('domain_id', String(GEO_DID));
+  fd.set('campaign_id', String(GEO_CID));
+  fd.set('_csrf', GEO_CSRF);
+  const msg = document.getElementById('gcCapMsg');
+  try {
+    const r = await geoFetch(GEO_API, {method:'POST', body:fd});
+    msg.textContent = r.success ? 'лимиты сохранены для CID ' + GEO_CID : (r.error || 'ошибка сохранения');
+    msg.className = 'small mt-1 ' + (r.success ? 'text-success' : 'text-danger');
+    if (r.success) setTimeout(() => location.reload(), 500);
+  } catch (e) {
+    msg.textContent = e.message;
+    msg.className = 'small mt-1 text-danger';
+  }
+}
 
 function geoToggleAccount() {
   GEO_ACCOUNT = !GEO_ACCOUNT;
@@ -516,8 +562,9 @@ function geoToggleAccount() {
   geoRefresh(1);
 }
 async function geoLoadAccount(fresh) {
-  const days = document.getElementById('gcDays').value;
-  const r = await geoFetch(GEO_API + '?action=account_geo&days=' + days + '&min_epm=' + encodeURIComponent(document.getElementById('gcMinEpm').value) + '&fresh=' + (fresh ? 1 : 0));
+  const from = document.getElementById('gcFrom').value;
+  const to = document.getElementById('gcTo').value;
+  const r = await geoFetch(GEO_API + '?action=account_geo&from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to) + '&min_epm=' + encodeURIComponent(document.getElementById('gcMinEpm').value) + '&fresh=' + (fresh ? 1 : 0));
   if (!r.success) throw new Error(r.error || 'account_geo');
   const countryBody = document.getElementById('accCountryBody');
   countryBody.innerHTML = (r.countries || []).map(x =>
@@ -539,10 +586,12 @@ async function geoLoadAccount(fresh) {
     '<td class="text-end">' + (x.epm === null ? 'н/д' : '$' + Number(x.epm).toFixed(4)) + '</td>' +
     '<td class="text-end">$' + Number(x.epc).toFixed(6) + '</td></tr>').join('') ||
     '<tr><td colspan="7" class="text-center text-secondary">нет данных</td></tr>';
-  document.getElementById('accMeta').textContent = r.from + '…' + r.to + ' · кампаний ' + r.campaigns +
-    ' · стран ' + (r.countries || []).length + ' · EPM>' + r.min_epm + (r.cached ? ' · кэш' : '');
+  const src = r.snapshot?.sources || {};
+  const srcText = ['kadam','mybid'].map(k => k + ':' + (src[k]?.status || 'unknown') + (src[k]?.fetched_at ? '@' + src[k].fetched_at : '')).join(' · ');
+  document.getElementById('accMeta').textContent = r.from + '…' + r.to + ' UTC+03 · кампаний ' + r.campaigns +
+    ' · стран ' + (r.countries || []).length + ' · EPM>' + r.min_epm + ' · ' + srcText + (r.cached ? ' · кэш' : '');
   const k = (r.kadam || []).slice(0, 25);
-  document.getElementById('accKadam').innerHTML = '<b>Kadam, гео за период (без даты):</b> ' +
+  document.getElementById('accKadam').innerHTML = '<b>Kadam, geo UTC+03 window:</b> ' +
     k.map(x => geoEsc(x.cc) + ' ' + Number(x.clicks).toFixed(0) + 'кл/$' + Number(x.spend).toFixed(2)).join(' · ');
   document.getElementById('gcUpdated').textContent = 'аккаунт обновлён ' + new Date().toISOString().slice(11, 19) + ' UTC';
   geoMsg('Загружено дата×гео: ' + (r.rows || []).length, true);
@@ -550,17 +599,30 @@ async function geoLoadAccount(fresh) {
 async function geoRefresh(fresh) {
   try {
     if (GEO_ACCOUNT) { await geoLoadAccount(fresh); return; }
-    const days = document.getElementById('gcDays').value;
-    const top = await geoFetch(GEO_API + '?action=top_countries&domain_id=' + GEO_DID + '&days=' + days + '&fresh=' + (fresh ? 1 : 0));
+    const from = document.getElementById('gcFrom').value;
+    const to = document.getElementById('gcTo').value;
+    const top = await geoFetch(GEO_API + '?action=top_countries&domain_id=' + GEO_DID + '&campaign_id=' + GEO_CID + '&from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to) + '&fresh=' + (fresh ? 1 : 0));
     if (!top.success) throw new Error(top.error || 'top_countries');
     GEO_ROWS = top.rows || [];
-    document.getElementById('gcUpdated').textContent = 'данные ' + top.from + '…' + top.to + ' UTC · посетителей ' + Number(top.visitors).toFixed(0);
+    const src = top.snapshot?.sources || {};
+    const srcText = ['kadam','mybid','clicks'].map(k => k + ':' + (src[k]?.status || 'unknown') + (src[k]?.fetched_at ? '@' + src[k].fetched_at : '')).join(' · ');
+    document.getElementById('gcUpdated').textContent = 'окно ' + top.from + '…' + top.to + ' UTC+03 · JS-ID ' + Number(top.visitors).toFixed(0) + ' · ' + srcText + ' · ' + String(top.snapshot?.snapshot_id || '').slice(0,12);
     document.querySelectorAll('#tabCountries tbody tr[data-cc]').forEach(tr => {
       const cc = (tr.dataset.cc || '').toUpperCase();
       const r = GEO_ROWS.find(x => x.cc === cc);
+      const decision = (top.decisions || []).find(x => x.scope?.country_cc === cc);
       const s1 = tr.querySelector('[data-suggest]'), s2 = tr.querySelector('[data-ads-user]');
-      if (r && s1) { s1.textContent = Number(r.suggested_bid).toFixed(6); s1.className = r.ads_overload ? 'text-danger' : 'text-success'; }
-      if (r && s2) s2.textContent = r.ads_per_user > 0 ? Number(r.ads_per_user).toFixed(1) : 'н/д';
+      if (r && s1) {
+        if (!decision || decision.decision !== 'shadow_candidate') {
+          s1.textContent = 'HOLD'; s1.className = 'text-secondary';
+          s1.title = decision?.reason_code || r.hold_reason || 'недостаточно данных';
+        } else {
+          s1.textContent = 'SHADOW ' + Number(decision.recommended_bid).toFixed(6);
+          s1.className = 'text-primary';
+          s1.title = decision.algorithm_version + ' · ' + decision.reason_code + ' · ' + decision.applied_state;
+        }
+      }
+      if (r && s2) s2.textContent = r.ads_per_user === null || r.ads_per_user === undefined ? 'н/д' : Number(r.ads_per_user).toFixed(1);
     });
     geoMsg('Загружено стран: ' + GEO_ROWS.length, true);
   } catch (e) { geoMsg('Ошибка загрузки: ' + e.message, false); }

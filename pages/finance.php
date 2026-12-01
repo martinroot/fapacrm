@@ -9,31 +9,36 @@ declare(strict_types=1);
  * KPI = SNAPSHOT "NOW" from crm_finance_ticks (last accepted values, NOT cumulative).
  * Charts = 10-minute buckets (600s), SNAPSHOT values (NOT cumulative): last tick in bucket, summed across domains.
  *
- * AUTO STOP/WORK (by domain daily PROFIT):
- *  profit(domain) = revenue_daily(domain) - cost_daily(domain)
- *  - if WORK and profit <= -0.10 => STOP (pause Kadam campaigns)
- *  - if STOP and profit >  0.00 => WORK (reset/apply on site + activate Kadam campaigns)
+ * Campaign status is read-only from the central Kadam v1 list endpoint. Page load
+ * never pauses/activates campaigns; explicit operator actions go through
+ * api_buy_console.php with audit and provider readback.
  *
- * Kadam API (YOUR CURL):
- *  POST https://partners.kadam.net/api/v1/campaigns/pause
- *  POST https://partners.kadam.net/api/v1/campaigns/activate
+ * Business-day display and filters use UTC+03:00; data source completeness is
+ * shown separately and must not be inferred from a numeric zero.
  *
  * Requires CRM helpers:
  *   csrf_check(), db_connect(), db_all(), req_str(), req_int(), h()
  */
+require_once __DIR__ . '/../lib/BuyDataSnapshot.php';
 
 csrf_check();
 $db = db_connect();
 
-$day       = req_str('d', date('Y-m-d'));
+$window = BuyDataSnapshot::windowForDays(1, 'UTC+03:00');
+$day = $window['from'];
+$requestedDay = req_str('d', $day);
+if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $requestedDay)) {
+  $selectedDate = DateTimeImmutable::createFromFormat('!Y-m-d', $requestedDay, new DateTimeZone('UTC+03:00'));
+  if ($selectedDate !== false && $selectedDate->format('Y-m-d') === $requestedDay) {
+    $window = BuyDataSnapshot::windowForDays(1, 'UTC+03:00', $selectedDate);
+    $day = $window['from'];
+  }
+}
 $domain_id = req_int('domain_id', 0);
 
 // --- Telegram ---
-$tgToken = '356049721:AAFV49yK6ev-mPePw8pQRNKCBU8U3Ym_mgg';
-$tgChat  = '-1003677160688';
 
 // Optional hard override if you want (kept empty; bearer is usually in cron job params_json)
-$KADAM_BEARER_OVERRIDE = ''; // e.g. 'b706871c0869c9b42cb159ac90cec69f'
 
 function money_fmt($x, int $dec=6): string { return number_format((float)$x, $dec, '.', ' '); }
 function roi_fmt($x): string { return number_format((float)$x, 2, '.', ' '); }
@@ -105,121 +110,6 @@ function log_action(array &$log, array &$raw, string $msg, array $ctx=[]): void 
   if ($ctx) $raw[] = ['msg'=>$msg] + $ctx;
 }
 
-/* ---------------- HTTP helpers ---------------- */
-function http_get_url(string $url, int $timeout=12): array {
-  $ch = curl_init($url);
-  curl_setopt_array($ch, [
-    CURLOPT_RETURNTRANSFER => true,
-    CURLOPT_TIMEOUT => $timeout,
-    CURLOPT_CONNECTTIMEOUT => 6,
-    CURLOPT_SSL_VERIFYPEER => false,
-    CURLOPT_SSL_VERIFYHOST => false,
-    CURLOPT_USERAGENT => 'FapaCRM/1.0',
-  ]);
-  $body = curl_exec($ch);
-  $err  = curl_error($ch);
-  $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
-  curl_close($ch);
-  return ['code'=>$code,'err'=>$err ?: null,'body'=>$body ?: '','url'=>$url];
-}
-
-/* ---------------- Telegram ---------------- */
-function tg_send(string $token, string $chatId, string $text): array {
-  $token = trim($token);
-  $chatId = trim($chatId);
-  if ($token === '' || $chatId === '') return ['ok'=>false,'skip'=>true,'why'=>'no token/chat'];
-
-  $url = 'https://api.telegram.org/bot'.$token.'/sendMessage';
-  $payload = [
-    'chat_id' => $chatId,
-    'text' => $text,
-    'parse_mode' => 'HTML',
-    'disable_web_page_preview' => true,
-  ];
-
-  $ch = curl_init($url);
-  curl_setopt_array($ch, [
-    CURLOPT_RETURNTRANSFER => true,
-    CURLOPT_TIMEOUT => 10,
-    CURLOPT_CONNECTTIMEOUT => 5,
-    CURLOPT_POST => true,
-    CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
-    CURLOPT_POSTFIELDS => json_encode($payload, JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES),
-  ]);
-
-  $raw  = curl_exec($ch);
-  $err  = curl_error($ch);
-  $http = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
-  curl_close($ch);
-
-  $j = json_decode((string)$raw, true);
-  $ok = ($http === 200) && (bool)($j['ok'] ?? false);
-
-  return ['ok'=>$ok,'http'=>$http,'err'=>$err ?: null,'raw'=>$raw ?: '', 'json'=>$j, 'url'=>$url];
-}
-function tg_m(float $x, int $dec=6): string { return number_format($x, $dec, '.', ' '); }
-
-/* ---------------- Kadam API (partners v1) ---------------- */
-function kadam_post(string $endpoint, array $payload, string $bearer, int $timeout=15): array {
-  $base = 'https://partners.kadam.net/api/v1';
-  $url  = $base . $endpoint;
-
-  $headers = [
-    'accept: application/json',
-    'Content-Type: application/json',
-  ];
-
-  $bearer = trim($bearer);
-  if ($bearer !== '') $headers[] = 'Authorization: Bearer ' . $bearer;
-
-  $ch = curl_init($url);
-  curl_setopt_array($ch, [
-    CURLOPT_RETURNTRANSFER => true,
-    CURLOPT_TIMEOUT => $timeout,
-    CURLOPT_CONNECTTIMEOUT => 7,
-    CURLOPT_CUSTOMREQUEST => 'POST',
-    CURLOPT_HTTPHEADER => $headers,
-    CURLOPT_POSTFIELDS => json_encode($payload, JSON_UNESCAPED_SLASHES|JSON_UNESCAPED_UNICODE),
-  ]);
-
-  $raw  = curl_exec($ch);
-  $err  = curl_error($ch);
-  $http = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
-  curl_close($ch);
-
-  return [
-    'http'=>$http,
-    'err'=>$err ?: null,
-    'raw'=>$raw ?: '',
-    'json'=>json_decode((string)$raw, true),
-    'url'=>$url,
-    'payload'=>$payload,
-    'headers'=>$headers,
-  ];
-}
-
-function kadam_pause_campaigns(string $bearer, array $campaignIds): array {
-  $campaignIds = array_values(array_unique(array_filter(array_map('intval', $campaignIds), fn($x)=>$x>0)));
-  if (!$campaignIds) return ['ok'=>false,'skip'=>true,'why'=>'no campaignIds'];
-
-  $res = kadam_post('/campaigns/pause', ['campaignIds'=>$campaignIds], $bearer);
-  $success = (bool)($res['json']['success'] ?? false);
-  $ok = ($res['http'] === 200) && $success;
-
-  return ['ok'=>$ok,'success'=>$success,'res'=>$res,'campaignIds'=>$campaignIds];
-}
-
-function kadam_activate_campaigns(string $bearer, array $campaignIds): array {
-  $campaignIds = array_values(array_unique(array_filter(array_map('intval', $campaignIds), fn($x)=>$x>0)));
-  if (!$campaignIds) return ['ok'=>false,'skip'=>true,'why'=>'no campaignIds'];
-
-  $res = kadam_post('/campaigns/activate', ['campaignIds'=>$campaignIds], $bearer);
-  $success = (bool)($res['json']['success'] ?? false);
-  $ok = ($res['http'] === 200) && $success;
-
-  return ['ok'=>$ok,'success'=>$success,'res'=>$res,'campaignIds'=>$campaignIds];
-}
-
 /* ---------------- CSS ---------------- */
 echo '<style>
 :root{--fg:#111;--mut:#6b7280;--bd:rgba(0,0,0,.08)}
@@ -278,7 +168,7 @@ canvas{width:100% !important;}
 echo '<div class="wrap">';
 echo '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">';
 echo '<h3 style="margin:0">💰 Финансы</h3>';
-echo '<div class="small-muted">День: <b>'.h($day).'</b> | <a class="btn" href="menu.php?page=cron_jobs">Cron</a></div>';
+echo '<div class="small-muted">Бизнес-день UTC+03:00: <b>'.h($day).'</b> · окно ['.h($window['from']).', '.h($window['to_exclusive']).') | <a class="btn" href="menu.php?page=cron_jobs">Cron</a></div>';
 echo '</div>';
 
 $domains = db_all($db, "SELECT id, domain, finance_mode FROM crm_domains WHERE status='live' ORDER BY domain");
@@ -309,59 +199,6 @@ $dom_map = [];
 /* Клики за последний час и фактически уплаченная цена клика за сегодня.
    Берём из журналов самих сайтов: там у каждого клика своя отметка времени и
    своя цена, тогда как отчёт сетки даёт только накопительный итог за сутки. */
-/* Состояние кампаний прямо из кабинета Kadam: текущая ставка и работает ли
-   кампания. Кешируем на две минуты — кабинет отдаёт данные четырьмя запросами
-   по сто кампаний, и делать это на каждое открытие страницы незачем. */
-function kadam_live_state(mysqli $db): array {
-    $cacheFile = dirname(__DIR__) . '/var/cache/kadam_state.json';
-    if (is_file($cacheFile) && (time() - filemtime($cacheFile)) < 300) {
-        $c = json_decode((string)file_get_contents($cacheFile), true);
-        if (is_array($c)) return $c;
-    }
-    $row = $db->query("SELECT params_json FROM crm_cron_jobs
-                        WHERE connector='kadam_cost' AND is_enabled=1 LIMIT 1")->fetch_assoc();
-    if (!$row) return [];
-    $p = json_decode($row['params_json'], true);
-    $acc = (int)($p['app_id'] ?? 0);
-    $bearer = (string)($p['bearer'] ?? '');
-    if ($acc <= 0 || $bearer === '') return [];
-
-    $out = []; $off = 0;
-    for ($i = 0; $i < 12; $i++) {
-        $ch = curl_init("https://api.kadam.net/ads.campaigns.get?" . http_build_query(
-            ['app_id'=>$acc, 'client_id'=>$acc, 'limit'=>100, 'offset'=>$off]));
-        curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER=>true, CURLOPT_TIMEOUT=>20,
-            CURLOPT_CONNECTTIMEOUT=>5, CURLOPT_HTTPHEADER=>["Authorization: Bearer $bearer"]]);
-        $d = json_decode((string)curl_exec($ch), true);
-        $items = $d['response']['items'] ?? [];
-        if (!$items) break;
-        foreach ($items as $x) {
-            $bids = [];
-            foreach ((array)($x['countries'] ?? []) as $cn)
-                if (($b = (float)($cn['bid'] ?? 0)) > 0) $bids[] = $b;
-            $out[(string)$x['id']] = [
-                'status'  => (string)($x['status_msg'] ?? ''),
-                'bid_avg' => $bids ? array_sum($bids) / count($bids) : 0.0,
-                'bid_max' => $bids ? max($bids) : 0.0,
-                'geos'    => count($bids),
-            ];
-        }
-        if (count($items) < 100) break;
-        $off += 100;
-    }
-    if ($out) @file_put_contents($cacheFile, json_encode($out));
-    return $out;
-}
-$kadam_state = kadam_live_state($db);
-
-/* Состояние секвенсера: кто из льющихся сидит в постоянном пуле, а кто занял
-   слот обычной ротации. Без этого «WORK» у домена с невысокой доходностью
-   выглядит необъяснимо. */
-$pool_perm = [];
-$seqState = json_decode((string)@file_get_contents('/var/lib/kadam-sequence.json'), true);
-foreach (($seqState['currents'] ?? []) as $c)
-    if (!empty($c['always'])) $pool_perm[(string)$c['domain']] = true;
-
 $per_hour = $raw_hour = $real_cpc = [];
 $dom_db = [];
 $q = $db->query("SELECT domain, db_name FROM crm_domains WHERE status='live' AND db_name<>''");
@@ -400,13 +237,7 @@ if ($parts) {
     }
 }
 
-$domain_status = []; // did => WORK|STOP
-foreach ($domains as $d) {
-  $did = (int)$d['id'];
-  $dom_map[$did] = (string)$d['domain'];
-  $st = strtoupper((string)($d['finance_mode'] ?? 'WORK'));
-  $domain_status[$did] = ($st === 'STOP') ? 'STOP' : 'WORK';
-}
+foreach ($domains as $d) $dom_map[(int)$d['id']] = (string)$d['domain'];
 
 /* ---------------- campaigns (buy) ---------------- */
 $campaigns = db_all($db, "
@@ -535,67 +366,6 @@ foreach ($job_rows as $r) {
   if ($jt === 'cost')    $jobs_flags[$did]['has_cost']   = ((int)$r['cnt'] > 0);
   if ($jt === 'revenue') $jobs_flags[$did]['has_rev']    = ((int)$r['cnt'] > 0);
   if ($jt === 'metric')  $jobs_flags[$did]['has_metric'] = ((int)$r['cnt'] > 0);
-}
-
-/* ---------------- Kadam: campaignIds + bearer ---------------- */
-/**
- * campaignIds:
- *  1) from buy_campaigns where network_code contains 'kadam'
- *  2) fallback from cost daily where connector label is 'kadam' and external_id looks like campaign id
- *
- * bearer:
- *  1) override if $KADAM_BEARER_OVERRIDE set
- *  2) from enabled cron job: job_type='cost' AND connector='kadam_cost' params_json.bearer
- */
-$kadam_campaigns_by_domain = [];
-foreach ($campaigns as $c) {
-  $did = (int)$c['domain_id'];
-  $net = strtolower((string)$c['network_code']);
-  if (strpos($net, 'kadam') === false) continue;
-  $cid = (int)$c['campaign_id'];
-  if ($cid > 0) $kadam_campaigns_by_domain[$did][] = $cid;
-}
-
-// fallback from cost daily external_id
-$kadam_cids_from_cost = [];
-foreach ($cost_raw as $r) {
-  $did = (int)$r['domain_id'];
-  $conn = connector_label((string)($r['connector'] ?? ''));
-  if ($conn !== 'kadam') continue;
-  $cid = (int)($r['external_id'] ?? 0);
-  if ($cid > 0) $kadam_cids_from_cost[$did][$cid] = true;
-}
-foreach ($kadam_cids_from_cost as $did => $set) {
-  $list = array_map('intval', array_keys($set));
-  if (!isset($kadam_campaigns_by_domain[$did])) $kadam_campaigns_by_domain[$did] = [];
-  $kadam_campaigns_by_domain[$did] = array_values(array_unique(array_merge($kadam_campaigns_by_domain[$did], $list)));
-}
-
-// bearer by domain
-$kadam_bearer_by_domain = [];
-if (trim($KADAM_BEARER_OVERRIDE) !== '') {
-  foreach ($domains as $d) {
-    $did = (int)$d['id'];
-    if ($domain_id > 0 && $did !== $domain_id) continue;
-    $kadam_bearer_by_domain[$did] = trim($KADAM_BEARER_OVERRIDE);
-  }
-} else {
-  $kadam_job_rows = db_all($db, "
-    SELECT domain_id, params_json
-    FROM crm_cron_jobs
-    WHERE is_enabled=1
-      AND domain_id IN (SELECT id FROM crm_domains WHERE status='live')
-      AND job_type='cost'
-      AND connector='kadam_cost'
-      ".($domain_id>0 ? "AND domain_id=".(int)$domain_id : "")."
-  ");
-  foreach ($kadam_job_rows as $jr) {
-    $did = (int)$jr['domain_id'];
-    $p = json_decode((string)($jr['params_json'] ?? ''), true);
-    if (!is_array($p)) $p = [];
-    $bearer = trim((string)($p['bearer'] ?? ''));
-    if ($bearer !== '') $kadam_bearer_by_domain[$did] = $bearer;
-  }
 }
 
 /* ---------------- AUTO STOP/WORK ---------------- */
@@ -1004,7 +774,7 @@ $geoDid = (int)($r['domain_id'] ?? 0);
 if ($geoDid <= 0) $geoDid = $geoIdByTopic[strtolower((string)($r['topic'] ?? ''))] ?? 0;
 $geoBtn = $geoDid > 0
   ? '<a class="mini" target="_blank" rel="noopener noreferrer"'
-    . ' href="menu.php?page=finance_geo&domain_id=' . $geoDid . '"'
+    . ' href="menu.php?page=finance_geo&domain_id=' . $geoDid . '&campaign_id=' . rawurlencode((string)$r['campaign_id']) . '&from=' . rawurlencode($day) . '&to=' . rawurlencode($day) . '"'
     . ' title="GEO: Kadam + наши клики + ставки по странам">GEO</a>'
   : '';
   $siteBtn = '<a class="mini" target="_blank" rel="noopener noreferrer" href="https://'.h($r['topic']).'/"'
@@ -1024,27 +794,6 @@ $geoBtn = $geoDid > 0
   $v2kBadge = ((float)$r['v2k'] > 0)
     ? '<span class="badge badge-ok">'.h(number_format((float)$r['v2k'], 1, '.', ' ')).'</span>'
     : '<span class="badge badge-bad">0.0</span>';
-
-  /* статус берём из кабинета: наш расчётный показывал намерение, а не факт.
-     «Активна» значит кампания реально откручивается, всё остальное — стоит. */
-  $ks2 = $kadam_state[(string)$r['campaign_id']] ?? null;
-  if ($ks2 !== null && $ks2['status'] !== '') {
-      $live = mb_stripos($ks2['status'], 'ктивна') !== false;
-      $stBadge = '<span class="status-badge ' . ($live ? 'status-work' : 'status-stop') . '" title="'
-               . h($ks2['status']) . '">' . ($live ? 'WORK' : 'STOP') . '</span>';
-      if ($live) {
-          $perm = isset($pool_perm[(string)$r['topic']]);
-          $stBadge .= ' <span class="pool-badge ' . ($perm ? 'pool-perm' : 'pool-rot') . '" title="'
-                    . ($perm ? 'льётся постоянно, слот в ротации не занимает'
-                             : 'занял слот обычной ротации, по кругу') . '">'
-                    . ($perm ? 'постоянно' : 'ротация') . '</span>';
-      }
-  } else {
-      $st = $domain_status[(int)$r['did']] ?? 'WORK';
-      $stBadge = ($st === 'STOP')
-        ? '<span class="status-badge status-stop">STOP</span>'
-        : '<span class="status-badge status-work">WORK</span>';
-  }
 
   echo '<tr style="'.$rowStyle.'" data-buy-cid="'.(int)($r['campaign_id'] ?? 0).'" data-buy-did="'.(int)($r['did'] ?? 0).'">';
   echo '<td class="name">'.h($r['topic']).$noteBadge.'</td>';
@@ -1094,19 +843,7 @@ $geoBtn = $geoDid > 0
   $ph = $per_hour[$r['topic']] ?? 0;
   $rawph = $raw_hour[$r['topic']] ?? 0;
   echo '<td title="сырых кликов за час: '.h(number_format($rawph, 0, '.', ' ')).'">'.($ph > 0 ? h(number_format($ph, 0, '.', ' ')) : '—').'</td>';
-  /* ставка, которую кампания держит в кабинете прямо сейчас: средняя по гео
-     и максимум — по ним видно и общий уровень, и не уехало ли что-то вверх */
-  $ks = $kadam_state[(string)$r['campaign_id']] ?? null;
-  if ($ks && $ks['bid_avg'] > 0) {
-      /* показываем среднюю и максимум вместе: одна средняя вводит в
-         заблуждение, потому что внутри кампании ставки разведены от 0.00002
-         на дешёвых рынках до потолка на рабочих */
-      echo '<td title="'.(int)$ks['geos'].' гео, средняя и максимум">'
-         . h(number_format($ks['bid_avg'], 5)) . ' <span style="opacity:.6">/ '
-         . h(number_format($ks['bid_max'], 5)) . '</span></td>';
-  } else {
-      echo '<td>—</td>';
-  }
+  echo '<td><a title="Текущие ставки и geo-срез по этой кампании" href="menu.php?page=finance_geo&domain_id=' . (int)$r['did'] . '&campaign_id=' . rawurlencode((string)$r['campaign_id']) . '&from=' . rawurlencode($day) . '&to=' . rawurlencode($day) . '">см. GEO</a></td>';
   echo '<td><b>'.h(money_fmt($r['rev'], 6)).'</b></td>';
   echo '<td><b>'.h(money_fmt($r['profit'], 6)).'</b></td>';
   echo '<td><b>'.h(roi_fmt($r['roi'])).'</b></td>';
@@ -1132,20 +869,9 @@ echo '<td></td><td></td>';
 echo '<td></td><td></td><td></td>';
 echo '<td>'.h(money_fmt($total_spend, 4)).'</td>';
 echo '<td class="center">'.($total_clicks>0 ? '<span class="badge badge-ok">'.h(money_fmt($total_clicks,0)).'</span>' : '<span class="badge badge-bad">0</span>').'</td>';
-/* поток по сетке и средняя ставка: две колонки, добавленные в шапку.
-   Без них итоговая строка была короче остальных и таблица съезжала. */
 $total_per_hour = array_sum($per_hour);
-/* только наши кампании: в кабинете лежит три сотни чужих и архивных, их
-   ставки к средней по сетке отношения не имеют */
-$our_cids = [];
-foreach ($rows as $rr) if (!empty($rr['campaign_id'])) $our_cids[(string)$rr['campaign_id']] = true;
-$bids_now = [];
-foreach ($kadam_state as $cid => $st2)
-    if (isset($our_cids[(string)$cid]) && (float)($st2['bid_avg'] ?? 0) > 0)
-        $bids_now[] = (float)$st2['bid_avg'];
-$total_bid = $bids_now ? array_sum($bids_now) / count($bids_now) : 0.0;
 echo '<td title="сырых кликов за час: '.h(number_format(array_sum($raw_hour), 0, '.', ' ')).'">'.h(number_format($total_per_hour, 0, '.', ' ')).'</td>';
-echo '<td>'.($total_bid > 0 ? h(number_format($total_bid, 5)) : '—').'</td>';
+echo '<td>см. GEO</td>';
 echo '<td>'.h(money_fmt($total_rev, 6)).'</td>';
 echo '<td>'.h(money_fmt($total_profit, 6)).'</td>';
 echo '<td>'.h(roi_fmt($total_roi)).'</td>';

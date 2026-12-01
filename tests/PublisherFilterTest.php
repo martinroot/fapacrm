@@ -12,4 +12,8 @@ $c3 = PublisherFilter::defaults(); $c3['max_roi_pct'] = -20;
 t(PublisherFilter::fails(['roi'=>-25], $c3) === ['ROI ниже порога'], 'live publisher row roi field is respected');
 $c4 = PublisherFilter::defaults(); $c4['min_js_pct'] = 80;
 t(PublisherFilter::fails(['js_pct'=>70], $c4) === ['JS ниже порога'], 'JS filter uses click_id-derived percentage');
+$c5 = PublisherFilter::defaults(); $c5['min_views_user'] = 3; $c5['max_views_user'] = 4;
+t(PublisherFilter::fails(['views_user'=>3.0], $c5) === [], 'lower views/user boundary is inclusive');
+t(PublisherFilter::fails(['views_user'=>4.0], $c5) === [], 'upper views/user boundary is inclusive');
+t(PublisherFilter::fails(['views_user'=>4.1], $c5) === ['слишком много views/user'], 'maximum views/user is enforced');
 echo "PASS PublisherFilter\n";

@@ -16,8 +16,10 @@ final class PublisherFilter
       $why[] = 'JS ниже порога';
     if (isset($c['min_watch10']) && $c['min_watch10'] !== '' && (float)($row['w10'] ?? 0) < (float)$c['min_watch10'])
       $why[] = 'мало 10s+';
-    if (isset($c['min_views_user']) && $c['min_views_user'] !== '' && (float)($row['views_user'] ?? 0) < (float)$c['min_views_user'])
+    if (isset($c['min_views_user']) && $c['min_views_user'] !== '' && (float)($row['views_user_exact'] ?? $row['views_user'] ?? 0) < (float)$c['min_views_user'])
       $why[] = 'мало views/user';
+    if (isset($c['max_views_user']) && $c['max_views_user'] !== '' && (float)($row['views_user_exact'] ?? $row['views_user'] ?? 0) > (float)$c['max_views_user'])
+      $why[] = 'слишком много views/user';
     if (!empty($c['blacklist_only']) && empty($row['bl']))
       $why[] = 'не в BL';
     return $why;
@@ -28,7 +30,7 @@ final class PublisherFilter
   {
     return [
       'min_clicks' => 0, 'max_roi_pct' => null, 'min_js_pct' => null,
-      'min_watch10' => null, 'min_views_user' => null,
+      'min_watch10' => null, 'min_views_user' => null, 'max_views_user' => null,
       'blacklist_only' => 0, 'hide_failing' => 0,
     ];
   }

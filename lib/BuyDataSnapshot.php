@@ -116,6 +116,33 @@ final class BuyDataSnapshot
     return $parsed !== false && $parsed->format('Y-m-d') === $date;
   }
 
+  /** Build a half-open business window from an inclusive UI date range. */
+  public static function windowForDates(string $fromDate, string $toInclusive, string $timezone = 'UTC+03:00'): array
+  {
+    $fromDate = trim($fromDate); $toInclusive = trim($toInclusive);
+    if (!self::validDate($fromDate) || !self::validDate($toInclusive) || !self::validTimezone($timezone)) {
+      throw new InvalidArgumentException('dates must be valid ISO dates and timezone explicit');
+    }
+    $zone = self::timezoneObject($timezone);
+    $from = new DateTimeImmutable($fromDate . ' 00:00:00', $zone);
+    $last = new DateTimeImmutable($toInclusive . ' 00:00:00', $zone);
+    if ($last < $from) throw new InvalidArgumentException('date range is reversed');
+    $days = (int)$from->diff($last)->format('%a') + 1;
+    if ($days > 32) throw new InvalidArgumentException('date range must be at most 32 days');
+    return ['from'=>$fromDate,'to_exclusive'=>$last->add(new DateInterval('P1D'))->format('Y-m-d'),'timezone'=>$timezone];
+  }
+
+  /** Resolve an explicit inclusive UI range or use a relative day-window fallback. */
+  public static function requestedWindow(string $from, string $to, int $fallbackDays, string $timezone = 'UTC+03:00', ?DateTimeImmutable $asOf = null): array
+  {
+    $from = trim($from); $to = trim($to);
+    if ($from !== '' || $to !== '') {
+      if ($from === '' || $to === '') throw new InvalidArgumentException('both from and to dates are required');
+      return self::windowForDates($from, $to, $timezone);
+    }
+    return self::windowForDays($fallbackDays, $timezone, $asOf);
+  }
+
   public static function windowForDays(int $days, string $timezone = 'UTC+03:00', ?DateTimeImmutable $asOf = null): array
   {
     if ($days < 1 || $days > 32 || !self::validTimezone($timezone)) {

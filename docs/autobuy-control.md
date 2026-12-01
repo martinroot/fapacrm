@@ -9,9 +9,9 @@
 | Страница | Назначение |
 |---|---|
 | `menu.php?page=finance` | Главная таблица по всем доменам/РК: деньги, метрики, статус Kadam, кнопки ▶ activate / ⏸ pause / 🧪 test, журнал действий. |
-| `menu.php?page=finance_geo&domain_id=<id>` | Результат алгоритма по домену: страны, ставки, CPC/CPM/EPM, уникальные посетители, JS, доход/расход, режим «Весь аккаунт». Ставка по стране редактируется и сохраняется AJAX. |
-| `menu.php?page=finance_publishers&domain_id=<id>` | Отдельная страница качества паблишеров: клики Kadam, уникальные `click_id`, JS-события, показы, 10s+, views/user, сохраняемые критерии фильтра. |
-| `menu.php?page=manual_bids` | Ручной ввод CPC по странам всего аккаунта: период, выбор РК, сортировка, EPM-фильтр, «Заполнить всех». CPC `0.0000` не сохраняется. |
+| `menu.php?page=finance_geo&domain_id=<id>&campaign_id=<cid>` | Одна РК, выбранное окно UTC+03, country-level Kadam/MyBid/clicks; ответы несут source freshness и shadow-only decision. |
+| `menu.php?page=finance_publishers&domain_id=<id>&campaign_id=<cid>` | Одна РК и то же явное окно: Kadam `/stats/sites` + click_id-метрики по `(c1, click_id)`; глубина остаётся доменной. |
+| `menu.php?page=manual_bids` | Ручной ввод CPC для явно выбранной РК, та же дата-граница и домен; account aggregate не используется для оценки выбранной кампании. CPC `0.0000` не сохраняется. |
 | `menu.php?page=buy_console` | Только редирект на finance#buy (старые ссылки не сломаны). |
 
 Меню: «💰 Финансы» → finance, «🌍 По гео» → GEO, «🎯 Паблишеры», «✍️ Ручные ставки».
@@ -46,10 +46,11 @@
 CRM:
 - `crm_buy_campaigns` — реестр 23 РК (`domain_id → campaign_id`), источник списка управлений;
 - `crm_buy_actions` — единый аудит всех WRITE-действий (кто/что/domain/cid/before/after/result);
-- `crm_buy_test_mode` — тестовый режим с TTL и `criteria_json` (max_spend, min_clicks, max_roi_pct, …);
-- `crm_buy_algorithm_settings` — пороги гарда и коэффициенты: min_spend, max_loss_pct, coef_cpc, coef_epm, max_ads_per_user, top_countries_limit, retest_enabled;
+- `crm_buy_test_mode` — тестовый режим с TTL; активный гард-порог использует только `max_spend` и фактические Kadam `min_clicks`;
+- `crm_buy_algorithm_settings` — пороги/коэффициенты действующего алгоритма; не менять значения без решения оператора;
 - `crm_buy_status_cache` — кэш последнего статуса Kadam;
-- `crm_publisher_filter` — сохранённые критерии качества паблишеров по домену.
+- `crm_publisher_filter` — сохранённые критерии качества паблишеров по домену;
+- `crm_buy_decision_ledger` / `crm_buy_outcome_ledger` — схема versioned decisions/outcomes из миграции `013`; миграция не применена и расписание shadow не включено.
 
 На доменах:
 - `db_<domain>.clicks` — трекерная запись: канонический `click_id` (нормализуется из `click_id`, `cid` или `c2` запроса), `c2` хранит raw query-параметр отдельно; `c1` — macrosId/site_id паблишера; `country`/`c3`, `cost`/`c4`, `js`, `revenue` — в той же строке клика;
@@ -90,33 +91,36 @@ CRM:
 3. Всё пишется в «Журнал действий» под таблицей.
 
 ### 5.2 GEO по домену
-1. `finance_geo&domain_id=57` (или другой домен).
-2. Выбрать сортировку: по показам (по умолчанию), кликам Kadam, расходу, посетителям, JS.
-3. В строке страны можно сразу поправить ставку — сохранение по AJAX при уходе с поля; на успех рамка зелёная, в журнале `gcMsg` — backup.
-4. Режим «🌐 Весь аккаунт» — все страны с доходом за период, одна строка на страну, EPM-фильтр опционален, `0` = без фильтра.
-5. Ссылка «🎯 Паблишеры» ведёт на отдельную страницу.
+1. `finance_geo&domain_id=<id>&campaign_id=<cid>`; данные и API-запросы привязаны к точной паре из реестра.
+2. Указать `from` и `to` (inclusive для UI, внутри окно `[from,to_exclusive)`, timezone UTC+03); сортировка и account-view сохраняют этот диапазон.
+3. Значение `SHADOW` — только версия `buy-heuristic-v1`, `applied_state=not_applied`; при неполном источнике показывается HOLD с reason code. Загрузка/сортировка не пишут ставки; отдельное ручное поле CPC — явная операторская запись через validate/update/readback.
+4. Режим «🌐 Весь аккаунт» остаётся отдельным benchmark и не подменяет campaign statistics.
+5. Ссылка «🎯 Паблишеры» сохраняет campaign и окно.
 
 ### 5.3 Паблишеры
-1. `finance_publishers&domain_id=<id>`.
-2. Заполнить критерии: мин. кликов Kadam, макс. ROI, мин. JS%, мин. 10s+, мин. views/user, «только BL», «скрывать провалившие» → **«💾 Сохранить критерии»**.
-3. Строки, не прошедшие критерии, подсвечиваются и получают бейдж с причиной. Это фильтр качества, **не автоблок**.
-4. Обновление — кнопка «⟳ Обновить».
+1. `finance_publishers&domain_id=<id>&campaign_id=<cid>`; передаются тот же `from/to` и UTC+03, что в GEO.
+2. Значения Kadam и click_id-метрики получают отдельные source status/fetched_at; глубина VibeMetrics не является publisher-сигналом.
+3. Критерии сохраняются как фильтр качества, **не как автоблок**.
+4. Обновление читает Kadam `/stats/sites` за выбранный диапазон и не меняет список площадок.
 
 ### 5.4 Ручные ставки
-1. `manual_bids`.
-2. Выбрать период и РК; при необходимости EPM >.
+1. Открыть `manual_bids`; сначала выбрать live РК (или перейти из GEO с явными `domain_id/campaign_id`).
+2. Указать то же окно UTC+03 (`from/to`); данные и `top_countries` API ограничены выбранной кампанией, не account агрегатом.
 3. Ввести CPC вручную или «Заполнить всех» (только заполняет форму, не сохраняет).
 4. Сортировка: по показам/кликам/доходу/EPM.
-5. «✅ Применить и на модерацию» → для всех строк с CPC > 0: validate → PUT /update → activate, бэкап, аудит. Строки с `0.0000` пропускаются.
+5. «✅ Применить и на модерацию» → для строк с CPC > 0: validate → PUT /update → activate, бэкап, аудит, readback. Строки с `0.0000` пропускаются.
 
-### 5.5 Гард
-`/root/kadam-buy-guard-v1.py` (cron каждую минуту):
-- активная РК с `spend ≥ $0.20` и `ROI < 0` → пауза;
-- на новый день → retest, если включён в настройках;
-- при активном тесте пауза пропускается, пока не выполнены критерии;
-- состояние: `/var/lib/kadam-buy-guard-v1.json`, лог `/var/log/kadam-buy-guard-v1.log`.
+### 5.5 Гард — repository vs production
 
-Пороги и тест читаются из БД, поэтому UI и гард не расходятся.
+`tools/kadam-buy-guard-v1.py` в репозитории:
+- read-only по умолчанию; запись только с явным `--apply`, `--dry-run` всегда сильнее;
+- spend и clicks берёт из Kadam `/stats/extended` campaign-total slice; `min_clicks` не подменяется impressions/views;
+- GEO-рекомендация допускается только при исторической прибыли, а CPC должен быть строго ниже консервативной точки безубыточности `MyBid money / Kadam clicks`; равный или неизвестный порог = HOLD;
+- revenue выбирается по бизнес-дню UTC+03; сравниваются все включённые revenue-коннекторы и их `last_run_at` не старше 10 минут. Сигнал допустим только при полном покрытии и domain↔campaign 1:1; missing/partial/stale/unattributed = HOLD;
+- после ручного resume гард пропускает остаток того же дня, пока spend/revenue нельзя сравнить на одинаковом интервале;
+- статус считается успешным только после Kadam readback; реальные действия и очистка test mode идут в `crm_buy_actions`.
+
+Production inventory (read-only; cron-файлы не менялись): `/etc/cron.d/kadam-buy-guard` каждую минуту вызывает `/root/kadam-buy-guard.py`; при проверке его SHA `79ed8b…` содержал legacy `api.kadam.net/ads.*` вызовы, но не `crm_buy_actions` и не Kadam readback. `/etc/cron.d/kadam-v1-watch` каждые 5 минут вызывает `/root/kadam-buy-guard-v1.py --only=955006/951944` без `--apply`; root-копия не содержит `max_loss_usd` и audit. Не заменять legacy-writer и не включать v1-write до отдельного preflight, backup и точного целевого scope; `--only` само по себе не означает dry-run.
 
 ---
 

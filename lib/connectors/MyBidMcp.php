@@ -23,14 +23,32 @@ final class MyBidMcp
     return $days >= 1 && $days <= 32; // list_report_fields.max_period_days = 32
   }
 
+  /** Count inclusive ISO dates in UTC; never divide local timestamps by 86400. */
+  public static function periodDays(string $from, string $to): int
+  {
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $from) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $to)) {
+      throw new InvalidArgumentException('MyBidMcp: dates must be YYYY-MM-DD');
+    }
+    $utc = new DateTimeZone('UTC');
+    $start = DateTimeImmutable::createFromFormat('!Y-m-d', $from, $utc);
+    $end = DateTimeImmutable::createFromFormat('!Y-m-d', $to, $utc);
+    if ($start === false || $end === false || $start->format('Y-m-d') !== $from || $end->format('Y-m-d') !== $to || $end < $start) {
+      throw new InvalidArgumentException('MyBidMcp: invalid or reversed date range');
+    }
+    return (int)$start->diff($end)->format('%a') + 1;
+  }
+
   /** money/impressions/clicks/cpc/cpm по тегу за диапазон, разрез country/date. */
   public static function reportRange(int $tagId, string $from, string $to, array $dimensions = ['country'], bool $fresh = false): array
   {
-    $days = (int)((strtotime($to) - strtotime($from)) / 86400) + 1;
+    $days = self::periodDays($from, $to);
     if (!self::validPeriod($days)) throw new RuntimeException('MyBidMcp: период вне 1..32 дней');
     $key = md5($tagId . '|' . $from . '|' . $to . '|' . implode(',', $dimensions));
     $f = self::CACHE_DIR . '/mybid_mcp_range_' . $key . '.json';
-    if (!$fresh) { $c = self::cache_read($f, 300); if ($c !== null) return $c + ['cached' => true]; }
+    if (!$fresh) {
+      $c = self::cache_read($f, 300);
+      if ($c !== null) { $c['cached'] = true; $c['fetched_at'] = gmdate(DATE_ATOM, (int)filemtime($f)); return $c; }
+    }
     $args = [
       'date_from' => $from, 'date_to' => $to,
       'metrics' => ['money', 'impressions', 'clicks', 'cpc', 'cpm'],
@@ -39,7 +57,8 @@ final class MyBidMcp
     ];
     $r = self::call('run_report', $args);
     $out = ['rows' => $r['rows'] ?? [], 'totals' => $r['totals'] ?? null,
-            'row_count' => (int)($r['row_count'] ?? 0), 'truncated' => !empty($r['truncated']), 'cached' => false];
+            'row_count' => (int)($r['row_count'] ?? 0), 'truncated' => !empty($r['truncated']), 'cached' => false,
+            'fetched_at' => gmdate(DATE_ATOM)];
     self::cache_write($f, $out);
     return $out;
   }
@@ -48,11 +67,14 @@ final class MyBidMcp
   /** Аккаунтный отчёт без фильтра по tag_id: дата × страна. */
   public static function accountRange(string $from, string $to, array $dimensions = ['date', 'country'], bool $fresh = false): array
   {
-    $days = (int)((strtotime($to) - strtotime($from)) / 86400) + 1;
+    $days = self::periodDays($from, $to);
     if (!self::validPeriod($days)) throw new RuntimeException('MyBidMcp: период вне 1..32 дней');
     $key = md5('account|' . $from . '|' . $to . '|' . implode(',', $dimensions));
     $f = self::CACHE_DIR . '/mybid_mcp_account_' . $key . '.json';
-    if (!$fresh) { $c = self::cache_read($f, 300); if ($c !== null) return $c + ['cached' => true]; }
+    if (!$fresh) {
+      $c = self::cache_read($f, 300);
+      if ($c !== null) { $c['cached'] = true; $c['fetched_at'] = gmdate(DATE_ATOM, (int)filemtime($f)); return $c; }
+    }
     $args = [
       'date_from' => $from, 'date_to' => $to,
       'metrics' => ['money', 'impressions', 'clicks', 'cpc', 'cpm'],
@@ -60,7 +82,8 @@ final class MyBidMcp
     ];
     $r = self::call('run_report', $args);
     $out = ['rows' => $r['rows'] ?? [], 'totals' => $r['totals'] ?? null,
-            'row_count' => (int)($r['row_count'] ?? 0), 'truncated' => !empty($r['truncated']), 'cached' => false];
+            'row_count' => (int)($r['row_count'] ?? 0), 'truncated' => !empty($r['truncated']), 'cached' => false,
+            'fetched_at' => gmdate(DATE_ATOM)];
     self::cache_write($f, $out);
     return $out;
   }
@@ -155,7 +178,7 @@ final class MyBidMcp
     $key = md5($tagId . '|' . $date . '|' . implode(',', $dimensions));
     $f = self::CACHE_DIR . '/mybid_mcp_report_' . $key . '.json';
     $c = self::cache_read($f, 300);
-    if ($c !== null) return $c + ['cached' => true];
+    if ($c !== null) { $c['cached'] = true; $c['fetched_at'] = gmdate(DATE_ATOM, (int)filemtime($f)); return $c; }
     $args = [
       'date_from' => $date, 'date_to' => $date,
       'metrics' => ['money', 'impressions', 'clicks'],
@@ -164,7 +187,7 @@ final class MyBidMcp
     ];
     if ($dimensions) $args['dimensions'] = $dimensions;
     $r = self::call('run_report', $args);
-    $out = ['rows' => $r['rows'] ?? [], 'totals' => $r['totals'] ?? null, 'cached' => false];
+    $out = ['rows' => $r['rows'] ?? [], 'totals' => $r['totals'] ?? null, 'cached' => false, 'fetched_at'=>gmdate(DATE_ATOM)];
     self::cache_write($f, $out);
     return $out;
   }

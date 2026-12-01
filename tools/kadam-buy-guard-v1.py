@@ -12,18 +12,28 @@ Modes: --self-test, --dry-run, --only=<campaign_id>, --resume=<campaign_id>,
        default: full guard cycle over crm_buy_campaigns registry.
 Writes require --apply (except --resume, which requires --apply too).
 """
-import json, subprocess, time, os, sys, fcntl
+import json, subprocess, time, os, sys, fcntl, re
 
 BASE = 'https://partners.kadam.net/api/v1'
 MIN_SPEND_OFF = 0.20
 TODAY_OFF_ROI = 0.0
 TZ = 3
+MAX_REVENUE_AGE_SECONDS = 600
 LOG = '/var/log/kadam-buy-guard-v1.log'
 STATE = '/var/lib/kadam-buy-guard-v1.json'
 LOCK = '/var/lock/kadam-buy-guard-v1.lock'
 ACTIVE_STATUS = (1, 10)   # 1 active, 10 active/moderating
 PAUSED_STATUS = (0,)
 MODERATION_STATUS = (140,)
+
+def writes_enabled(argv):
+    """Writes are opt-in, scoped to one campaign, and disabled by dry-run."""
+    if '--apply' not in argv or '--dry-run' in argv:
+        return False
+    return any(
+        a.startswith(('--only=', '--resume=')) and a.split('=', 1)[1].isdigit() and int(a.split('=', 1)[1]) > 0
+        for a in argv
+    )
 
 
 def log(msg):
@@ -34,14 +44,108 @@ def log(msg):
     print(line, flush=True)
 
 
+def should_hold_after_resume(state, day):
+    return bool(state.get('manual_resume') and state.get('resume_day') == day)
+
+
+def campaign_revenue(amount, observed_sources, expected_sources, fresh_sources, campaigns_for_domain):
+    """Domain revenue is usable only with full, fresh source coverage and one campaign."""
+    if (expected_sources <= 0 or observed_sources != expected_sources
+            or fresh_sources != expected_sources or campaigns_for_domain != 1 or amount is None):
+        return None
+    text = str(amount).strip()
+    if not text or text.upper() == 'NULL':
+        return None
+    try:
+        return float(text)
+    except (TypeError, ValueError):
+        return None
+
+
+def revenue_query(day):
+    if not isinstance(day, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', day):
+        raise ValueError('business day must be YYYY-MM-DD')
+    return ("SELECT j.domain_id, COUNT(DISTINCT j.connector), COUNT(DISTINCT f.connector), "
+            "COUNT(DISTINCT CASE WHEN j.last_run_at >= DATE_SUB(NOW(), INTERVAL %d SECOND) "
+            "THEN j.connector END), ROUND(SUM(f.amount),6) "
+            "FROM (SELECT domain_id,connector,MAX(last_run_at) AS last_run_at "
+            "FROM fapacrm.crm_cron_jobs WHERE job_type='revenue' AND is_enabled=1 "
+            "GROUP BY domain_id,connector) j "
+            "LEFT JOIN fapacrm.crm_finance_daily f ON f.domain_id=j.domain_id AND f.connector=j.connector "
+            "AND f.d='" + day + "' AND f.kind='revenue' GROUP BY j.domain_id") % MAX_REVENUE_AGE_SECONDS
+
+
 def sql(q):
     return subprocess.run(['mysql', '--protocol=socket', '-N', '-B', '-e', q],
                           capture_output=True, text=True).stdout.strip()
 
 
+def sql_exec(q):
+    result = subprocess.run(['mysql', '--protocol=socket', '-e', q],
+                            capture_output=True, text=True, timeout=10)
+    return result.returncode == 0
+
+
+def sql_text(value):
+    encoded = str(value).encode('utf-8').hex()
+    return 'CONVERT(0x%s USING utf8mb4)' % encoded
+
+
+def sql_json(value):
+    if value is None:
+        return 'NULL'
+    encoded = json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode('utf-8').hex()
+    return 'CAST(0x%s AS JSON)' % encoded
+
+
+def audit_insert_sql(domain_id, cid, action, target, before, after, result, error=None):
+    if result not in ('ok', 'fail', 'dry'):
+        raise ValueError('invalid audit result')
+    error_sql = 'NULL' if error is None else sql_text(error)
+    return ("INSERT INTO fapacrm.crm_buy_actions "
+            "(actor,domain_id,campaign_id,action,target,before_json,after_json,result,error) VALUES (" +
+            sql_text('guard:v1') + ',' + str(int(domain_id)) + ',' + str(int(cid)) + ',' +
+            sql_text(action) + ',' + sql_text(target) + ',' + sql_json(before) + ',' +
+            sql_json(after) + ", '" + result + "'," + error_sql + ')')
+
+
+def audit_action(domain_id, cid, action, target, before, after, result, error=None):
+    try:
+        return sql_exec(audit_insert_sql(domain_id, cid, action, target, before, after, result, error))
+    except Exception:
+        return False
+
+
+def bearer_query():
+    return ("SELECT params_json FROM fapacrm.crm_cron_jobs "
+            "WHERE connector='kadam_cost_v1' AND is_enabled=1 ORDER BY updated_at DESC LIMIT 30")
+
+
+def probe_campaign_query():
+    return "SELECT campaign_id FROM fapacrm.crm_buy_campaigns WHERE is_enabled=1 ORDER BY domain_id LIMIT 1"
+
+
 def bearer():
-    return sql("SELECT JSON_UNQUOTE(JSON_EXTRACT(params_json,'$.bearer')) "
-               "FROM fapacrm.crm_cron_jobs WHERE job_type='cost' AND domain_id=49 LIMIT 1")
+    probes = sql(probe_campaign_query()).splitlines()
+    if not probes or not probes[0].strip():
+        return ''
+    probe = int(probes[0])
+    for raw in sql(bearer_query()).splitlines():
+        try:
+            params = json.loads(raw)
+        except Exception:
+            continue
+        token = str(params.get('bearer') or params.get('api_key') or '').strip()
+        if not token:
+            continue
+        try:
+            response = api(token, 'GET', '/campaigns/' + str(probe), tries=1)
+            data = response.get('data', response)
+            if response.get('success') is True and int(data.get('id', 0)) == probe:
+                return token
+        except Exception:
+            continue
+    return ''
 
 
 def api(token, method, path, body=None, tries=3):
@@ -72,27 +176,61 @@ def campaign(token, cid):
             'name': str(c.get('name', '')), 'dayMoneyLimit': c.get('dayMoneyLimit')}
 
 
-def spend_today(token, cid, day):
+def campaign_metrics(rows):
+    """Extract only the campaign-total slice; missing fields remain unknown."""
+    def number(value):
+        if value is None:
+            return None
+        text = str(value).strip().replace(' ', '').replace('$', '').replace(',', '.')
+        if not text:
+            return None
+        try:
+            return float(text)
+        except (TypeError, ValueError):
+            return None
+
+    for row in rows or []:
+        name = row.get('name') if isinstance(row, dict) else None
+        if not isinstance(name, dict) or name.get('type') != 'slice':
+            continue
+        spend = number(row.get('spending'))
+        clicks = number(row.get('clicks'))
+        return {'spend': spend, 'clicks': int(clicks) if clicks is not None else None}
+    return {'spend': None, 'clicks': None}
+
+
+def performance_today(token, cid, day):
     d = api(token, 'POST', '/stats/extended', {
         'campaignIds': [int(cid)], 'perPage': 20,
         'filters': {'dateFrom': day, 'dateTo': day, 'timezone': TZ},
     })
-    rows = d.get('data', {}).get('rows') or []
-    # Each top-level slice row carries the campaign total; take the first one.
-    for r in rows:
-        if isinstance(r.get('name'), dict) and r['name'].get('type') == 'slice':
-            return float(str(r.get('spending') or 0).replace(' ', '').replace('$', '') or 0)
-    return 0.0
+    return campaign_metrics(d.get('data', {}).get('rows') or [])
+
+
+def spend_today(token, cid, day):
+    return performance_today(token, cid, day)['spend']
 
 
 def set_status(token, cid, status):
+    if status not in (0, 1):
+        return False, 'unsupported desired status', None
     path = '/campaigns/pause' if status == 0 else '/campaigns/activate'
-    api(token, 'POST', path, {'campaignIds': [int(cid)]})
-    time.sleep(2)
-    rb = campaign(token, cid)
+    try:
+        response = api(token, 'POST', path, {'campaignIds': [int(cid)]})
+        if not isinstance(response, dict) or response.get('success') is not True:
+            return False, 'provider rejected status request', None
+        time.sleep(2)
+        rb = campaign(token, cid)
+    except Exception:
+        return False, 'status request/readback error', None
     want = PAUSED_STATUS if status == 0 else ACTIVE_STATUS
     ok = rb['status'] in want
-    return ok, 'readback status=%d' % rb['status']
+    return ok, 'readback status=%d' % rb['status'], rb
+
+def apply_status_if_approved(token, cid, status, apply=False):
+    if not apply:
+        return False, 'dry-run; explicit --apply required', None
+    return set_status(token, cid, status)
 
 
 def test_row(cid):
@@ -123,23 +261,46 @@ def test_expired(t, spend, clicks):
     return False
 
 
+def clear_test_mode(cid, apply=False):
+    """Remove the test row only on an explicitly applied guard cycle."""
+    if not apply:
+        return False
+    result = subprocess.run(['mysql', '--protocol=socket', '-e',
+                             "DELETE FROM fapacrm.crm_buy_test_mode WHERE campaign_id=" + str(int(cid))],
+                            capture_output=True, text=True, timeout=10)
+    return result.returncode == 0
+
+
 def algorithm_settings(cid):
     r = subprocess.run(['mysql', '--protocol=socket', '-N', '-B', '-e',
-                        "SELECT min_spend,max_loss_pct,retest_enabled FROM fapacrm.crm_buy_algorithm_settings "
+                        "SELECT min_spend,max_loss_pct,retest_enabled,max_loss_usd FROM fapacrm.crm_buy_algorithm_settings "
                         "WHERE campaign_id=" + str(int(cid)) + " LIMIT 1"],
                        capture_output=True, text=True, timeout=10)
     if r.returncode == 0 and r.stdout.strip():
         a = r.stdout.strip().split('\t')
-        return float(a[0]), float(a[1]), int(a[2]) == 1
-    return MIN_SPEND_OFF, TODAY_OFF_ROI * 100, True
+        cap = None if len(a) < 4 or a[3] in ('', 'NULL') else float(a[3])
+        return float(a[0]), float(a[1]), int(a[2]) == 1, cap
+    return MIN_SPEND_OFF, TODAY_OFF_ROI * 100, True, None
 
 
 def eligible(clicks, spend, rev, test_mode=None, now_spend=0.0,
-             min_spend=None, max_loss_pct=None):
-    """Pure rule: test_mode (пока не выполнены критерии)-blocks; затем spend>=min и ROI<max_loss."""
+             min_spend=None, max_loss_pct=None, max_loss_usd=None):
+    """Pure loss rule; an explicit absolute cap replaces the legacy ROI threshold."""
     if test_mode and not test_expired(test_mode, now_spend, clicks):
         return False
-    if spend <= 0 or min_spend is None:
+    if spend is None or rev is None:
+        return False
+    if spend <= 0:
+        return False
+    if max_loss_usd is not None:
+        try:
+            cap = float(max_loss_usd)
+        except (TypeError, ValueError):
+            return False
+        if cap <= 0:
+            return False
+        return round(float(spend) - float(rev), 6) >= round(cap, 6)
+    if min_spend is None:
         min_spend = MIN_SPEND_OFF
     if max_loss_pct is None:
         max_loss_pct = TODAY_OFF_ROI * 100
@@ -163,8 +324,11 @@ def main():
     if '--self-test' in sys.argv:
         self_test()
         return
-    dry = '--dry-run' in sys.argv
-    apply = '--apply' in sys.argv
+    if '--apply' in sys.argv and '--dry-run' not in sys.argv and not writes_enabled(sys.argv):
+        log('APPLY refused: specify one positive --only=<campaign_id> or --resume=<campaign_id>')
+        return
+    apply = writes_enabled(sys.argv)
+    dry = not apply
     only = next((a.split('=', 1)[1] for a in sys.argv if a.startswith('--only=')), None)
     resume = next((a.split('=', 1)[1] for a in sys.argv if a.startswith('--resume=')), None)
     lp = open(LOCK, 'a+')
@@ -178,23 +342,27 @@ def main():
     if not token:
         log('no bearer in CRM; abort')
         return
+    day = time.strftime('%Y-%m-%d', time.gmtime(time.time() + TZ * 3600))
     rows = [l.split('\t') for l in sql(
-        'SELECT campaign_id, domain_id FROM fapacrm.crm_buy_campaigns ORDER BY domain_id'
+        'SELECT campaign_id, domain_id FROM fapacrm.crm_buy_campaigns WHERE is_enabled=1 ORDER BY domain_id'
     ).splitlines() if l.strip()]
     reg = {r[0]: int(r[1]) for r in rows if len(r) == 2}
+    campaigns_by_domain = {}
+    for did in reg.values():
+        campaigns_by_domain[did] = campaigns_by_domain.get(did, 0) + 1
     rev = {}
-    for line in sql("SELECT domain_id, ROUND(SUM(amount),6) FROM fapacrm.crm_finance_daily "
-                    "WHERE d=CURDATE() AND kind='revenue' GROUP BY domain_id").splitlines():
-        if '\t' in line:
-            k, v = line.split('\t')
-            rev[int(k)] = float(v)
+    for line in sql(revenue_query(day)).splitlines():
+        parts = line.split('\t')
+        if len(parts) != 5:
+            continue
+        did, expected, observed, fresh, amount = int(parts[0]), int(parts[1]), int(parts[2]), int(parts[3]), parts[4]
+        rev[did] = campaign_revenue(amount, observed, expected, fresh, campaigns_by_domain.get(did, 0))
     state = {}
     if os.path.exists(STATE):
         try:
             state = json.load(open(STATE))
         except Exception:
             state = {}
-    day = time.strftime('%Y-%m-%d', time.gmtime(time.time() + TZ * 3600))
 
     if resume:
         if resume not in reg:
@@ -206,7 +374,12 @@ def main():
                 log('DRY RESUME %s (%s) status=0; pass --apply to write' % (resume, c['name']))
                 return
             baseline = spend_today(token, resume, day)
-            ok, detail = set_status(token, resume, 1)
+            ok, detail, after = apply_status_if_approved(token, resume, 1, apply=apply)
+            audit_ok = audit_action(reg[resume], int(resume), 'guard_manual_resume', 'campaign:%s' % resume,
+                                    {'status':c['status'],'day':day,'resume_spend':baseline},
+                                    {'status':after['status']} if after else {}, 'ok' if ok else 'fail', None if ok else detail)
+            if not audit_ok:
+                log('AUDIT FAILED for resume cid=%s' % resume)
             if ok:
                 s = state.get(resume, {})
                 s.update({'retest_day': day, 'manual_resume': True,
@@ -234,31 +407,60 @@ def main():
         if st in MODERATION_STATUS:
             log('%s: moderation status=%d; skip' % (cid, st))
             continue
-        spend = spend_today(token, cid, day)
-        rv = rev.get(reg[cid], 0.0)
+        metrics = performance_today(token, cid, day)
+        spend = metrics['spend']; clicks = metrics['clicks']
+        if spend is None or clicks is None:
+            log('%s: HOLD missing Kadam spend/clicks for %s' % (cid, day))
+            continue
+        rv = rev.get(reg[cid])
+        if rv is None:
+            log('%s: HOLD missing or unattributed revenue for %s' % (cid, day))
+            continue
         s = state.get(cid, {})
         base = float(s.get('resume_spend') or 0) if (
             s.get('manual_resume') and s.get('resume_day') == day) else 0.0
         fresh = max(0.0, spend - base)
+        if should_hold_after_resume(s, day):
+            log('%s: HOLD post-resume same-day window lacks aligned revenue' % cid)
+            continue
         trow = test_row(cid)
-        if trow and test_expired(trow, fresh, int(c.get('views', 0))):
-            log('%s: TEST CRITERION MET — clearing test flag' % cid)
-            subprocess.run(['mysql', '--protocol=socket', '-e',
-                            "DELETE FROM fapacrm.crm_buy_test_mode WHERE campaign_id=" + str(int(cid))],
-                           capture_output=True, text=True)
+        if trow and test_expired(trow, fresh, clicks):
+            if apply:
+                if not clear_test_mode(cid, apply=True):
+                    log('%s: HOLD failed to clear completed test mode' % cid)
+                    continue
+                audit_ok = audit_action(reg[cid], int(cid), 'guard_test_mode_clear', 'campaign:%s' % cid,
+                                        {'active':True,'criteria':trow['criteria'],'expires_at':trow['expires_at']},
+                                        {'active':False}, 'ok')
+                if not audit_ok:
+                    log('%s: AUDIT FAILED clearing completed test mode' % cid)
+                    continue
+                log('%s: TEST CRITERION MET — cleared test flag' % cid)
+            else:
+                log('%s: DRY TEST CRITERION MET — would clear test flag' % cid)
             trow = None
-        min_spend, max_loss, retest_enabled = algorithm_settings(cid)
+        min_spend, max_loss, retest_enabled, max_loss_usd = algorithm_settings(cid)
         if st in ACTIVE_STATUS and trow:
             log('%s: SKIP PAUSE — test_mode active (criteria %s)' % (cid, trow['criteria']))
             continue
-        if st in ACTIVE_STATUS and eligible(int(c.get('views', 0)), fresh, rv,
-                                            min_spend=min_spend, max_loss_pct=max_loss):
-            what = 'OFF spend=%.4f (+%.4f since resume) rev=%.4f roi=%.2f min=%.2f loss=%.1f%%' % (
-                spend, fresh, rv, (rv - fresh) / fresh * 100 if fresh > 0 else 0, min_spend, max_loss)
+        if st in ACTIVE_STATUS and eligible(clicks, fresh, rv,
+                                            min_spend=min_spend, max_loss_pct=max_loss,
+                                            max_loss_usd=max_loss_usd):
+            net_loss = round(fresh - rv, 6)
+            what = ('OFF net_loss=%.4f cap=%.2f spend=%.4f rev=%.4f' % (net_loss, max_loss_usd, fresh, rv)
+                    if max_loss_usd is not None else
+                    'OFF spend=%.4f (+%.4f since resume) rev=%.4f roi=%.2f min=%.2f loss=%.1f%%' % (
+                        spend, fresh, rv, (rv - fresh) / fresh * 100 if fresh > 0 else 0, min_spend, max_loss))
             if dry:
                 log('DRY %s %s' % (cid, what))
                 continue
-            ok, detail = set_status(token, cid, 0)
+            ok, detail, after = apply_status_if_approved(token, cid, 0, apply=apply)
+            audit_ok = audit_action(reg[cid], int(cid), 'guard_pause', 'campaign:%s' % cid,
+                                    {'status':st,'day':day,'spend':spend,'spend_since_resume':fresh,
+                                     'clicks':clicks,'revenue':rv,'reason':'loss_threshold'},
+                                    {'status':after['status']} if after else {}, 'ok' if ok else 'fail', None if ok else detail)
+            if not audit_ok:
+                log('%s: AUDIT FAILED for pause' % cid)
             if ok:
                 s.update({'off_day': day, 'cost': spend, 'rev': rv,
                           'roi': (rv - spend) / spend})
@@ -271,7 +473,12 @@ def main():
             if dry:
                 log('DRY %s RETEST off_day=%s' % (cid, s['off_day']))
                 continue
-            ok, detail = set_status(token, cid, 1)
+            ok, detail, after = apply_status_if_approved(token, cid, 1, apply=apply)
+            audit_ok = audit_action(reg[cid], int(cid), 'guard_retest', 'campaign:%s' % cid,
+                                    {'status':st,'day':day,'off_day':s.get('off_day')},
+                                    {'status':after['status']} if after else {}, 'ok' if ok else 'fail', None if ok else detail)
+            if not audit_ok:
+                log('%s: AUDIT FAILED for retest' % cid)
             if ok:
                 s['retest_day'] = day
                 state[cid] = s

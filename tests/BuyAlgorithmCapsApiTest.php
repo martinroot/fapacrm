@@ -1,0 +1,31 @@
+<?php
+declare(strict_types=1);
+function bca(bool $ok, string $message): void { if (!$ok) { fwrite(STDERR, "FAIL $message\n"); exit(1); } }
+$src=file_get_contents(__DIR__ . '/../api_buy_console.php');
+bca(is_string($src), 'API source is readable');
+bca(str_contains($src, "require_once __DIR__ . '/lib/BuyCampaignSettings.php'"), 'API loads campaign cap validator');
+$saveStart=strpos($src, 'function bc_save_algorithm');
+$auditStart=strpos($src, 'function bc_audit', $saveStart ?: 0);
+$save=substr($src, $saveStart ?: 0, ($auditStart ?: strlen($src))-($saveStart ?: 0));
+bca(str_contains($save, 'BuyCampaignSettings::normalizeOverrides'), 'algorithm save validates per-campaign caps');
+bca(str_contains($save, 'max_loss_usd') && str_contains($save, 'max_bid_override'), 'upsert stores both caps');
+bca(str_contains($save, 'ON DUPLICATE KEY UPDATE'), 'settings upsert is idempotent');
+$actionStart=strpos($src, 'if ($action === \'save_algorithm\')');
+bca($actionStart !== false, 'save_algorithm action exists');
+bca(str_contains($src, "'max_loss_usd'") && str_contains($src, "'max_bid_override'"), 'action accepts both campaign caps');
+$actionEnd=strpos($src, 'if ($action === \'apply_manual_bids\')', $actionStart ?: 0);
+$saveAction=substr($src, $actionStart ?: 0, ($actionEnd ?: strlen($src))-($actionStart ?: 0));
+bca(str_contains($saveAction, 'bc_campaign_context($db, $did, $targetCid)'), 'caps are bound to the exact live domain/campaign mapping');
+bca(str_contains($saveAction, 'bc_save_algorithm($db, $targetCid, $targetDid, $vals)'), 'only the resolved campaign receives settings');
+bca(str_contains($src, 'function bc_max_bid(mysqli $db'), 'effective campaign bid cap is resolved with DB settings');
+bca(str_contains($src, 'bc_max_bid($db, $tok, $cid)'), 'GEO preview uses campaign bid override');
+bca(str_contains($src, 'bc_max_bid($db, $tok, $targetCid)'), 'manual bid apply uses campaign bid override');
+bca(str_contains($src, 'BuyCampaignBidPolicy::isAllowed'), 'capped writes enforce strict lower and upper bounds');
+$writes=strstr($src, 'if ($action === \'apply_bids\')');
+bca(is_string($writes) && substr_count($writes, 'BuyCampaignBidPolicy::isAllowed') >= 2, 'bulk bid and one-country writes enforce the campaign policy');
+$topStart=strpos($src, 'if ($action === \'top_countries\')');
+$topEnd=strpos($src, 'if ($action === \'test_on\'', $topStart ?: 0);
+$top=substr($src, $topStart ?: 0, ($topEnd ?: strlen($src))-($topStart ?: 0));
+bca(str_contains($top, 'BuyCampaignBidPolicy::decision'), 'shadow GEO bids outside the pilot band become HOLD');
+bca(str_contains($top, 'max_profitable_cpc'), 'shadow GEO gate rejects bids at/above country break-even CPC');
+echo "PASS BuyAlgorithmCapsApi\n";

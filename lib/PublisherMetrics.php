@@ -40,21 +40,25 @@ final class PublisherMetrics
     foreach ($clicks as $publisher => $ids) {
       $visitors = count($ids);
       $jsUnique = 0; $watch10Unique = 0; $pageViews = 0;
-      $ourCost = 0.0; $costKnown = false; $ourRevenue = 0.0; $revenueKnown = false;
+      $ourCost = 0.0; $costKnownIds = 0; $ourRevenue = 0.0; $revenueKnownIds = 0;
       foreach ($ids as $click) {
         $jsUnique += (int)$click['js'];
         $watch10Unique += (int)$click['watch10'];
         $pageViews += (int)$click['page_views'];
-        if ($click['cost'] !== null) { $ourCost += (float)$click['cost']; $costKnown = true; }
-        if ($click['revenue'] !== null) { $ourRevenue += (float)$click['revenue']; $revenueKnown = true; }
+        if ($click['cost'] !== null) { $ourCost += (float)$click['cost']; $costKnownIds++; }
+        if ($click['revenue'] !== null) { $ourRevenue += (float)$click['revenue']; $revenueKnownIds++; }
       }
+      $costKnown = $visitors > 0 && $costKnownIds === $visitors;
+      $revenueKnown = $visitors > 0 && $revenueKnownIds === $visitors;
       $result[$publisher] = [
         'visitors' => $visitors,
         'js_unique' => $jsUnique,
         'js_pct' => $visitors > 0 ? round($jsUnique / $visitors * 100, 1) : 0.0,
+        'js_pct_exact' => $visitors > 0 ? $jsUnique / $visitors * 100 : 0.0,
         'watch10_unique' => $watch10Unique,
         'page_views' => $pageViews,
         'views_user' => $visitors > 0 ? round($pageViews / $visitors, 1) : null,
+        'views_user_exact' => $visitors > 0 ? $pageViews / $visitors : null,
         'our_cost' => $costKnown ? round($ourCost, 6) : null,
         'cost_known' => $costKnown,
         'our_revenue' => $revenueKnown ? round($ourRevenue, 6) : null,

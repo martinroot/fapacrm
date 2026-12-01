@@ -21,6 +21,8 @@
 ## Документация
 
 - [docs/autobuy-control.md](docs/autobuy-control.md) — единая инструкция по контуру автозакупа: страницы, API, метрики, гард, JS-трекинг, деплой и ограничения.
+- [docs/buy-data-contract.md](docs/buy-data-contract.md) — единые scope/window/source-правила для Finance, GEO, паблишеров, ручных ставок и shadow-решений.
+- [docs/buy-shadow-backtest.md](docs/buy-shadow-backtest.md) — versioned decision/outcome ledger, безопасный walk-forward gate и подготовка shadow без расписаний.
 - [docs/kadam-publishers-methods.md](docs/kadam-publishers-methods.md) — Kadam v1: методы `/stats/sites`, блок/разблок, аудит.
 - [docs/takoloco-install.md](docs/takoloco-install.md) — установка TacoLoco push на клоны.
 

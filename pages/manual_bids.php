@@ -2,26 +2,42 @@
 declare(strict_types=1);
 /** pages/manual_bids.php — ручной ввод CPC по странам; нулевой CPC не сохраняется. */
 csrf_check();
+require_once __DIR__ . '/../lib/BuyDataSnapshot.php';
 $db = db_connect();
 $mh = static function ($v): string { return htmlspecialchars((string)$v, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'); };
+$days = min(30, max(1, req_int('days', 7)));
+$requestedFrom = req_str('from', ''); $requestedTo = req_str('to', '');
+try { $window = BuyDataSnapshot::requestedWindow($requestedFrom, $requestedTo, $days, 'UTC+03:00'); }
+catch (InvalidArgumentException $e) { echo '<div class="alert alert-warning">' . $mh($e->getMessage()) . '</div>'; return; }
+$windowDays = (int)(new DateTimeImmutable($window['from'], new DateTimeZone('UTC')))->diff(new DateTimeImmutable($window['to_exclusive'], new DateTimeZone('UTC')))->days;
+$requestedDomainId = req_int('domain_id', 0); $requestedCampaignId = req_int('campaign_id', 0);
 
 $targets = [];
 $q = $db->query("SELECT d.id, d.domain, c.campaign_id FROM crm_domains d
                  JOIN crm_buy_campaigns c ON c.domain_id=d.id AND c.is_enabled=1
-                 ORDER BY d.domain");
+                 WHERE d.status='live' ORDER BY d.domain");
 while ($q && ($x = $q->fetch_assoc())) $targets[] = $x;
+$selectedCid = 0; $selectedDid = 0; $domainMatches = [];
+foreach ($targets as $t) {
+  $did = (int)$t['id']; $cid = (int)$t['campaign_id'];
+  if ($requestedCampaignId > 0 && $cid === $requestedCampaignId && ($requestedDomainId === 0 || $did === $requestedDomainId)) {
+    $selectedCid = $cid; $selectedDid = $did; break;
+  }
+  if ($requestedCampaignId === 0 && $requestedDomainId > 0 && $did === $requestedDomainId) $domainMatches[] = [$cid,$did];
+}
+if ($requestedCampaignId === 0 && count($domainMatches) === 1) [$selectedCid,$selectedDid] = $domainMatches[0];
 ?>
 <div class="card shadow-sm mb-3">
   <div class="card-header d-flex flex-wrap align-items-center gap-2">
     <b>✍️ Ручные ставки по гео</b>
-    <select id="mbDays" class="form-select form-select-sm" style="width:110px">
-      <option value="1">1 день</option><option value="3">3 дня</option>
-      <option value="7" selected>7 дней</option><option value="14">2 недели</option><option value="30">30 дней</option>
-    </select>
+    <label class="small mb-0">UTC+03 · from</label><input id="mbFrom" type="date" class="form-control form-control-sm" style="width:145px" value="<?= $mh($window['from']) ?>">
+    <label class="small mb-0">to</label><input id="mbTo" type="date" class="form-control form-control-sm" style="width:145px" value="<?= $mh(BuyDataSnapshot::providerInclusiveEnd($window)) ?>">
+    <button class="btn btn-sm btn-outline-secondary" onclick="mbSetWindow()">Применить окно</button>
     <label class="small mb-0">РК:</label>
-    <select id="mbCid" class="form-select form-select-sm" style="width:260px">
+    <select id="mbCid" class="form-select form-select-sm" style="width:260px" onchange="mbLoad(1)">
+      <option value="" data-domain-id="">— выбери кампанию —</option>
       <?php foreach ($targets as $t): ?>
-        <option value="<?= (int)$t['campaign_id'] ?>" data-domain-id="<?= (int)$t['id'] ?>"><?= $mh($t['domain']) ?> · <?= (int)$t['campaign_id'] ?></option>
+        <option value="<?= (int)$t['campaign_id'] ?>" data-domain-id="<?= (int)$t['id'] ?>" <?= $selectedCid === (int)$t['campaign_id'] ? 'selected' : '' ?>><?= $mh($t['domain']) ?> · <?= (int)$t['campaign_id'] ?></option>
       <?php endforeach; ?>
     </select>
     <label class="small text-secondary mb-0">EPM &gt;</label>
@@ -47,18 +63,17 @@ while ($q && ($x = $q->fetch_assoc())) $targets[] = $x;
     <div class="table-responsive">
       <table class="table table-sm table-striped mb-0">
         <thead class="table-light"><tr>
-          <th>Страна</th><th class="text-end">Дни</th><th class="text-end">Клики</th>
-          <th class="text-end">Показы</th><th class="text-end">Доход $</th>
-          <th class="text-end">EPM $</th><th class="text-end">EPC $</th><th class="text-end">CPC, ввод</th>
+          <th>Страна</th><th class="text-end">Дни</th><th class="text-end">Клики Kadam</th><th class="text-end">Уник. JS</th>
+          <th class="text-end">Показы MyBid</th><th class="text-end">Доход MyBid $</th><th class="text-end">EPM $</th><th class="text-end">EPC $</th><th class="text-end">CPC, ввод</th>
         </tr></thead>
-        <tbody id="mbBody"><tr><td colspan="8" class="text-center text-secondary">загрузка…</td></tr></tbody>
+        <tbody id="mbBody"><tr><td colspan="9" class="text-center text-secondary">загрузка…</td></tr></tbody>
       </table>
     </div>
   </div>
 </div>
 <script>
 const MB_API = 'api_buy_console.php';
-let MB_CSRF = '', MB_ROWS = [], MB_CPC = {};
+let MB_CSRF = '', MB_ROWS = [], MB_VISIBLE_ROWS = [], MB_CPC = {}, MB_CAP = null;
 const mbEsc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function mbFetch(url, opts) {
   const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 30000);
@@ -71,44 +86,84 @@ async function mbFetch(url, opts) {
 function mbMsg(text, ok) {
   document.getElementById('mbMsg').innerHTML = '<div class="alert alert-' + (ok ? 'success' : 'danger') + ' py-1">' + mbEsc(text) + '</div>';
 }
+function mbSetWindow() {
+  const select = document.getElementById('mbCid');
+  const cid = select.value;
+  const did = Number(select.selectedOptions[0]?.dataset.domainId || 0);
+  const from = document.getElementById('mbFrom').value, to = document.getElementById('mbTo').value;
+  if (!cid || !did || !from || !to) { mbMsg('Выбери кампанию и полный диапазон дат.', false); return; }
+  location.href = 'menu.php?page=manual_bids&domain_id=' + did + '&campaign_id=' + cid +
+    '&from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to);
+}
 async function mbLoad(fresh) {
   try {
-    const days = document.getElementById('mbDays').value;
-    const r = await mbFetch(MB_API + '?action=account_geo&days=' + days + '&min_epm=' + encodeURIComponent(document.getElementById('mbMinEpm').value) + '&fresh=' + (fresh ? 1 : 0));
-    if (!r.success) throw new Error(r.error || 'account_geo');
+    const from = document.getElementById('mbFrom').value;
+    const to = document.getElementById('mbTo').value;
+    const select = document.getElementById('mbCid');
+    const cid = select.value;
+    const did = Number(select.selectedOptions[0]?.dataset.domainId || 0);
+    if (!cid || !did) { MB_ROWS=[]; mbRender(); document.getElementById('mbMeta').textContent='выбери campaign'; return; }
+    if (!from || !to) throw new Error('укажи from и to');
+    const r = await mbFetch(MB_API + '?action=top_countries&domain_id=' + did + '&campaign_id=' + cid + '&from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to) + '&fresh=' + (fresh ? 1 : 0));
+    if (!r.success) throw new Error(r.error || 'campaign country snapshot');
     MB_CSRF = r.csrf || MB_CSRF;
-    MB_ROWS = r.countries || [];
+    const cap = r.cfg?.max_bid_override;
+    MB_CAP = cap === null || cap === undefined || !Number.isFinite(Number(cap)) ? null : Math.min(0.0002, Number(cap));
+    const bulk = document.getElementById('mbBulkCpc');
+    if (MB_CAP !== null) {
+      bulk.min = '0.000101'; bulk.max = String(MB_CAP); bulk.step = '0.000001';
+      if (!(Number(bulk.value) > 0.0001 && Number(bulk.value) <= MB_CAP)) bulk.value = '';
+    } else {
+      bulk.min = '0'; bulk.removeAttribute('max'); bulk.step = '0.0001';
+    }
+    MB_ROWS = (r.rows || []).map(x => Object.assign({days:Number(r.days || 0)}, x));
     MB_CPC = {};
     mbRender();
-    document.getElementById('mbMeta').textContent = r.from + '…' + r.to + ' · стран ' + MB_ROWS.length + ' · EPM>' + document.getElementById('mbMinEpm').value;
+    const src = r.snapshot?.sources || {};
+    const srcText = ['kadam','mybid','clicks'].map(k => k + ':' + (src[k]?.status || 'unknown') + (src[k]?.fetched_at ? '@' + src[k].fetched_at : '')).join(' · ');
+    document.getElementById('mbMeta').textContent = r.from + '…' + r.to + ' UTC+03 · cid ' + cid +
+      ' · стран ' + MB_ROWS.length + ' · JS-ID ' + Number(r.visitors || 0) + ' · ' + srcText +
+      ' · ' + (r.snapshot?.snapshot_id || 'snapshot n/a');
   } catch (e) { mbMsg('Ошибка загрузки: ' + e.message, false); }
 }
 function mbRender() {
   const mode = document.getElementById('mbSort').value;
+  const minEpm = Number(document.getElementById('mbMinEpm').value || 0);
+  MB_VISIBLE_ROWS = MB_ROWS.filter(x => minEpm <= 0 || (x.epm !== null && Number(x.epm) > minEpm));
   const key = v => mode === 'epm' ? (v.epm === null ? -1 : Number(v.epm))
-    : mode === 'money' ? Number(v.money) : mode === 'clicks' ? Number(v.clicks) : Number(v.impressions);
-  const rows = [...MB_ROWS].sort((a, b) => key(b) - key(a));
+    : mode === 'money' ? Number(v.money || 0) : mode === 'clicks' ? Number(v.kadam_clicks || 0) : Number(v.impressions || 0);
+  const rows = [...MB_VISIBLE_ROWS].sort((a, b) => key(b) - key(a));
+  const cpcAttrs = MB_CAP === null ? 'step="0.0001" min="0"' : 'step="0.000001" min="0.000101" max="' + Number(MB_CAP).toFixed(6) + '"';
   document.getElementById('mbBody').innerHTML = rows.map(x =>
     '<tr><td><b>' + mbEsc(x.cc) + '</b></td><td class="text-end">' + Number(x.days).toFixed(0) +
-    '</td><td class="text-end">' + Number(x.clicks).toFixed(0) +
-    '</td><td class="text-end">' + Number(x.impressions).toFixed(0) +
-    '</td><td class="text-end">$' + Number(x.money).toFixed(4) +
+    '</td><td class="text-end">' + Number(x.kadam_clicks || 0).toFixed(0) +
+    '</td><td class="text-end">' + Number(x.js_unique || 0).toFixed(0) +
+    '</td><td class="text-end">' + (x.impressions === null ? 'н/д' : Number(x.impressions).toFixed(0)) +
+    '</td><td class="text-end">' + (x.money === null ? 'н/д' : '$' + Number(x.money).toFixed(4)) +
     '</td><td class="text-end">' + (x.epm === null ? 'н/д' : '$' + Number(x.epm).toFixed(4)) +
-    '</td><td class="text-end">$' + Number(x.epc).toFixed(6) +
-    '</td><td class="text-end"><input type="number" step="0.0001" min="0" class="form-control form-control-sm mb-cpc" style="width:115px" data-cc="' + mbEsc(x.cc) + '" value="' + mbEsc(MB_CPC[x.cc] || '0.0000') + '" oninput="MB_CPC[this.dataset.cc]=this.value"></td></tr>').join('') ||
-    '<tr><td colspan="8" class="text-center text-secondary">нет стран с доходом</td></tr>';
+    '</td><td class="text-end">' + (x.epc === null ? 'н/д' : '$' + Number(x.epc).toFixed(6)) +
+    '</td><td class="text-end"><input type="number" ' + cpcAttrs + ' class="form-control form-control-sm mb-cpc" style="width:115px" data-cc="' + mbEsc(x.cc) + '" value="' + mbEsc(MB_CPC[x.cc] || '0.0000') + '" oninput="MB_CPC[this.dataset.cc]=this.value"></td></tr>').join('') ||
+    '<tr><td colspan="9" class="text-center text-secondary">нет данных по выбранной РК</td></tr>';
 }
 function mbFillAll() {
   const v = document.getElementById('mbBulkCpc').value;
-  MB_ROWS.forEach(x => { MB_CPC[x.cc] = v; });
+  if (MB_CAP !== null && !(Number(v) > 0.0001 && Number(v) <= MB_CAP)) {
+    mbMsg('для пилота CPC должен быть >0.0001 и ≤' + MB_CAP, false);
+    return;
+  }
+  MB_VISIBLE_ROWS.forEach(x => { MB_CPC[x.cc] = v; });
   document.querySelectorAll('.mb-cpc').forEach(el => { el.value = v; });
-  mbMsg('CPC ' + v + ' выставлен во всех строках. Сохранения нет — нажми «Применить».', true);
+  mbMsg('CPC ' + v + ' выставлен во всех видимых строках. Сохранения нет — нажми «Применить».', true);
 }
 
 async function mbApply() {
   const geos = [...document.querySelectorAll('.mb-cpc')]
     .map(el => ({cc: el.dataset.cc, cpc: Number(el.value || 0)}))
     .filter(x => x.cpc > 0);
+  if (MB_CAP !== null && geos.some(x => !(x.cpc > 0.0001 && x.cpc <= MB_CAP))) {
+    mbMsg('для пилота каждая CPC должна быть >0.0001 и ≤' + MB_CAP, false);
+    return;
+  }
   if (!geos.length) { mbMsg('CPC = 0.0000 у всех — ничего не сохранено', false); return; }
   const select = document.getElementById('mbCid');
   const cid = select.value;
