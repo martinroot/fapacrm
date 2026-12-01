@@ -30,6 +30,10 @@ t(count(BuySuggest::accountRows([
   ['date'=>'x','cc'=>'DE','money'=>0.001,'impressions'=>1000,'clicks'=>1],
 ], 0.5)) === 1, 'min EPM filter');
 t(abs(BuySuggest::accountRows([['date'=>'x','cc'=>'US','money'=>1.0,'impressions'=>1000,'clicks'=>10]], 0)[0]['epm'] - 1.0) < 1e-9, 'epm field');
+t(abs(BuySuggest::bidFromEpc(0.01) - 0.005) < 1e-9, 'bid = epc/2');
+t(BuySuggest::bidFromEpc(0.0001) === 0.0001, 'bid floor');
+t(BuySuggest::bidFromEpc(1.0) === 0.0215, 'bid cap');
+t(abs(BuySuggest::accountRows([['date'=>'x','cc'=>'US','money'=>1.0,'impressions'=>1000,'clicks'=>100,'epc'=>0.01]], 0)[0]['suggested_bid'] - 0.005) < 1e-9, 'row suggested bid');
 t(MyBidMcp::validPeriod(30) === true, 'period 30 ok');
 t(MyBidMcp::validPeriod(32) === true, 'period 32 ok');
 t(MyBidMcp::validPeriod(33) === false, 'period > 32 rejected');

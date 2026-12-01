@@ -19,6 +19,28 @@ function bc_out(array $d, int $code = 200): never {
 }
 function bc_num($v): float { return (float)str_replace([' ', '$', '%'], '', (string)$v); }
 function bc_log(string $s): void { @file_put_contents(BC_LOG, '[' . gmdate('Y-m-d H:i:s') . " UTC] " . $s . "\n", FILE_APPEND | LOCK_EX); }
+function bc_save_algorithm(mysqli $db, int $cid, int $did, array $v): bool
+{
+  $minSpend = max(0.01, min(10.0, (float)($v['min_spend'] ?? 0.20)));
+  $maxLoss  = min(1.0, max(-100.0, (float)($v['max_loss_pct'] ?? 0)));
+  $topN = max(1, min(50, (int)($v['top_countries_limit'] ?? 10)));
+  $cpc = max(0.01, min(1.0, (float)($v['coef_cpc'] ?? 0.5)));
+  $epmK = max(0.01, min(10.0, (float)($v['coef_epm'] ?? 1)));
+  $ads = max(1, min(10000, (int)($v['max_ads_per_user'] ?? 20)));
+  $retest = (int)($v['retest_enabled'] ?? 1) === 1 ? 1 : 0;
+  $st = $db->prepare('INSERT INTO crm_buy_algorithm_settings
+      (campaign_id,domain_id,min_spend,max_loss_pct,retest_enabled,top_countries_limit,coef_cpc,coef_epm,max_ads_per_user,updated_by)
+      VALUES (?,?,?,?,?,?,?,?,?,?)
+      ON DUPLICATE KEY UPDATE min_spend=VALUES(min_spend),max_loss_pct=VALUES(max_loss_pct),
+        retest_enabled=VALUES(retest_enabled),top_countries_limit=VALUES(top_countries_limit),
+        coef_cpc=VALUES(coef_cpc),coef_epm=VALUES(coef_epm),max_ads_per_user=VALUES(max_ads_per_user),
+        updated_at=NOW(),updated_by=VALUES(updated_by)');
+  if (!$st) return false;
+  $who = 'crm:' . (string)($_SERVER['REMOTE_USER'] ?? 'basic-auth');
+  $st->bind_param('iiddiiiiis', $cid, $did, $minSpend, $maxLoss, $retest, $topN, $cpc, $epmK, $ads, $who);
+  return $st->execute();
+}
+
 function bc_audit(mysqli $db, string $action, int $did, int $cid, string $target, array $before, array $after, bool $ok, ?string $error = null): void
 {
   $st = $db->prepare('INSERT INTO crm_buy_actions (actor,domain_id,campaign_id,action,target,before_json,after_json,result,error)
@@ -466,26 +488,73 @@ $lead = 0.01;
 foreach ((array)($camp['bids'] ?? []) as $b) { if (($b['leadCost'] ?? 0) > 0) { $lead = (float)$b['leadCost']; break; } }
 
 if ($action === 'save_algorithm') {
-  $minSpend = max(0.01, min(10.0, (float)req_str('min_spend', '0.20')));
-  $maxLoss  = min(1.0, max(-100.0, (float)req_str('max_loss_pct', '0')));
-  $topN = max(1, min(50, req_int('top_countries_limit', 10)));
-  $cpc = max(0.01, min(1.0, (float)req_str('coef_cpc', '0.5')));
-  $epmK = max(0.01, min(10.0, (float)req_str('coef_epm', '1')));
-  $ads = max(1, min(10000, req_int('max_ads_per_user', 20)));
-  $retest = req_int('retest_enabled', 1) === 1 ? 1 : 0;
-  $st = $db->prepare('INSERT INTO crm_buy_algorithm_settings
-      (campaign_id,domain_id,min_spend,max_loss_pct,retest_enabled,top_countries_limit,coef_cpc,coef_epm,max_ads_per_user,updated_by)
-      VALUES (?,?,?,?,?,?,?,?,?,?)
-      ON DUPLICATE KEY UPDATE min_spend=VALUES(min_spend),max_loss_pct=VALUES(max_loss_pct),
-        retest_enabled=VALUES(retest_enabled),top_countries_limit=VALUES(top_countries_limit),
-        coef_cpc=VALUES(coef_cpc),coef_epm=VALUES(coef_epm),max_ads_per_user=VALUES(max_ads_per_user),
-        updated_at=NOW(),updated_by=VALUES(updated_by)');
-  $who = 'crm:' . (string)($_SERVER['REMOTE_USER'] ?? 'basic-auth');
-  $st->bind_param('iiddiiiiis', $cid, $did, $minSpend, $maxLoss, $retest, $topN, $cpc, $epmK, $ads, $who);
-  $ok = $st->execute();
-  bc_audit($db, 'save_algorithm', $did, $cid, (string)$cid, [],
-    ['min_spend'=>$minSpend,'max_loss_pct'=>$maxLoss,'coef_cpc'=>$cpc,'coef_epm'=>$epmK], $ok, $st->error ?: null);
-  bc_out(['success'=>$ok, 'error'=>$ok?null:$st->error]);
+  $vals = [
+    'min_spend' => req_str('min_spend', '0.20'), 'max_loss_pct' => req_str('max_loss_pct', '0'),
+    'top_countries_limit' => req_int('top_countries_limit', 10),
+    'coef_cpc' => req_str('coef_cpc', '0.5'), 'coef_epm' => req_str('coef_epm', '1'),
+    'max_ads_per_user' => req_int('max_ads_per_user', 20), 'retest_enabled' => req_int('retest_enabled', 1),
+  ];
+  $ok = bc_save_algorithm($db, $cid, $did, $vals);
+  bc_audit($db, 'save_algorithm', $did, $cid, (string)$cid, [], $vals, $ok);
+  bc_out(['success'=>$ok, 'error'=>$ok?null:'не удалось сохранить настройки']);
+}
+
+if ($action === 'apply_account_geo') {
+  $targetCid = req_int('campaign_id', 0);
+  $geosIn = json_decode(req_str('geos', ''), true);
+  if ($targetCid <= 0 || !is_array($geosIn) || !$geosIn) bc_out(['success'=>false,'error'=>'нужна РК и список гео'],400);
+  $q = $db->query("SELECT d.id did, d.domain, c.campaign_id cid FROM crm_domains d
+                   JOIN crm_buy_campaigns c ON c.domain_id=d.id AND c.is_enabled=1
+                   WHERE c.campaign_id=" . $targetCid . " LIMIT 1");
+  if (!$q || !($t = $q->fetch_assoc())) bc_out(['success'=>false,'error'=>'РК не найдена в реестре'],404);
+  $targetDid = (int)$t['did'];
+  $tok = bc_token($db, $targetCid);
+  $camp = bc_campaign($tok, $targetCid);
+  $lead = 0.01;
+  foreach ((array)($camp['bids'] ?? []) as $b) if (($b['leadCost'] ?? 0)>0) { $lead=(float)$b['leadCost']; break; }
+  $maxBid = bc_max_bid($tok, $targetCid);
+
+  $ccs = [];
+  foreach ($geosIn as $g) {
+    $cc = strtoupper((string)($g['cc'] ?? ''));
+    if (preg_match('/^[A-Z]{2}$/', $cc)) $ccs[$cc] = true;
+  }
+  if (!$ccs) bc_out(['success'=>false,'error'=>'нет корректных ISO-кодов'],400);
+  $in = implode(',', array_map(static function($c) use ($db){ return "'" . $db->real_escape_string($c) . "'"; }, array_keys($ccs)));
+  $ccToId = [];
+  $q = $db->query("SELECT kadam_id, cc FROM fapacrm.kadam_geolist WHERE cc IN ($in) AND kadam_id>0");
+  while ($q && ($x = $q->fetch_assoc())) $ccToId[strtoupper((string)$x['cc'])] = (int)$x['kadam_id'];
+
+  $groups = []; $unknown = [];
+  foreach ($geosIn as $g) {
+    $cc = strtoupper((string)($g['cc'] ?? ''));
+    if (!isset($ccToId[$cc])) { $unknown[] = $cc; continue; }
+    // Ставку считаем на сервере из EPC, не доверяем значению из браузера.
+    $bid = BuySuggest::bidFromEpc((float)($g['epc'] ?? 0), $maxBid);
+    $groups[(string)$bid][] = $ccToId[$cc];
+  }
+  if (!$groups) bc_out(['success'=>false,'error'=>'ни одного гео с kadam_id','unknown'=>$unknown],400);
+  $newBids = [];
+  foreach ($groups as $bidVal => $kids)
+    $newBids[] = ['bid'=>(float)$bidVal,'leadCost'=>$lead,'countries'=>array_values(array_unique($kids))];
+
+  $settings = [
+    'min_spend' => req_str('min_spend', '0.20'), 'max_loss_pct' => req_str('max_loss_pct', '0'),
+    'top_countries_limit' => req_int('top_countries_limit', 10),
+    'coef_cpc' => req_str('coef_cpc', '0.5'), 'coef_epm' => req_str('coef_epm', '1'),
+    'max_ads_per_user' => req_int('max_ads_per_user', 20), 'retest_enabled' => 1,
+  ];
+  $settingsOk = bc_save_algorithm($db, $targetCid, $targetDid, $settings);
+  $bak = bc_backup($targetCid, $camp);
+  $res = bc_full_update($tok, $targetCid, $camp, $newBids);
+  bc_audit($db, 'apply_account_geo', $targetDid, $targetCid, implode(',', array_keys($ccs)),
+    ['bids'=>$camp['bids'] ?? []],
+    ['bids'=>$newBids,'backup'=>$bak,'settings'=>$settings,'settings_ok'=>$settingsOk],
+    $res['ok'], $res['msg'] ?? null);
+  bc_out(['success'=>$res['ok'], 'domain'=>(string)$t['domain'], 'campaign_id'=>$targetCid,
+          'geos'=>count($newBids), 'unknown'=>$unknown, 'settings_ok'=>$settingsOk,
+          'backup'=>$bak, 'status'=>$res['status']??null,
+          'error'=>$res['ok']?null:($res['msg']??null)], $res['ok']?200:422);
 }
 
 if ($action === 'apply_bids') {

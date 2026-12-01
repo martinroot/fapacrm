@@ -16,6 +16,7 @@ final class BuySuggest
       $epm = ((float)($r['money'] ?? 0) / (float)$r['impressions']) * 1000;
       if ($minEpm > 0 && $epm <= $minEpm) continue;
       $r['epm'] = round($epm, 6);
+      $r['suggested_bid'] = self::bidFromEpc((float)($r['epc'] ?? 0));
       $out[] = $r;
     }
     usort($out, static function ($a, $b) {
@@ -23,6 +24,12 @@ final class BuySuggest
       return $i ?: ((float)($b['money'] ?? 0) <=> (float)($a['money'] ?? 0));
     });
     return $out;
+  }
+
+  /** Kadam bid = EPC / 2, но не ниже минимума и не выше потолка аукциона. */
+  public static function bidFromEpc(float $epc, float $maxBid = 0.0215): float
+  {
+    return self::clamp($epc / 2, self::MIN_BID, $maxBid);
   }
 
   public static function clamp(float $v, float $min, float $max): float
