@@ -18,6 +18,32 @@ final class MyBidMcp
   private const CACHE_DIR = __DIR__ . '/../../var/cache';
   private static ?string $token = null;
 
+  public static function validPeriod(int $days): bool
+  {
+    return $days >= 1 && $days <= 32; // list_report_fields.max_period_days = 32
+  }
+
+  /** money/impressions/clicks/cpc/cpm по тегу за диапазон, разрез country/date. */
+  public static function reportRange(int $tagId, string $from, string $to, array $dimensions = ['country'], bool $fresh = false): array
+  {
+    $days = (int)((strtotime($to) - strtotime($from)) / 86400) + 1;
+    if (!self::validPeriod($days)) throw new RuntimeException('MyBidMcp: период вне 1..32 дней');
+    $key = md5($tagId . '|' . $from . '|' . $to . '|' . implode(',', $dimensions));
+    $f = self::CACHE_DIR . '/mybid_mcp_range_' . $key . '.json';
+    if (!$fresh) { $c = self::cache_read($f, 300); if ($c !== null) return $c + ['cached' => true]; }
+    $args = [
+      'date_from' => $from, 'date_to' => $to,
+      'metrics' => ['money', 'impressions', 'clicks', 'cpc', 'cpm'],
+      'filters' => ['tag_id' => [(string)$tagId]],
+      'dimensions' => $dimensions, 'limit' => 300,
+    ];
+    $r = self::call('run_report', $args);
+    $out = ['rows' => $r['rows'] ?? [], 'totals' => $r['totals'] ?? null,
+            'row_count' => (int)($r['row_count'] ?? 0), 'truncated' => !empty($r['truncated']), 'cached' => false];
+    self::cache_write($f, $out);
+    return $out;
+  }
+
   public static function available(): bool
   {
     return is_file(self::TOKEN_FILE) && trim((string)@file_get_contents(self::TOKEN_FILE)) !== '';
