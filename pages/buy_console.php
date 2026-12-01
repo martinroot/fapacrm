@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__ . '/config.php';
 /** Backward-compatible deep link: old buy_console URL -> finance#buy. */
 $db = db_connect();
 $did = req_int('domain_id', 0);
