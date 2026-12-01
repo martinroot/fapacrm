@@ -1,8 +1,12 @@
 (function () {
   try {
     var q = new URLSearchParams(location.search);
-    var click = q.get("c2") || "";
-    var site = q.get("c1") || "";
+    function cookie(name) {
+      var m = document.cookie.match(new RegExp("(?:^|; )" + name + "=([^;]*)"));
+      return m ? decodeURIComponent(m[1]) : "";
+    }
+    var click = q.get("c2") || cookie("vf_click") || "";
+    var site = q.get("c1") || cookie("vf_site") || "";
     var uiq = localStorage.getItem("vf_uiq");
     if (!uiq) { uiq = (Date.now().toString(16) + Math.random().toString(16).slice(2)).slice(0, 32); localStorage.setItem("vf_uiq", uiq); }
     var views = parseInt(localStorage.getItem("vf_views") || "0", 10) + 1;
