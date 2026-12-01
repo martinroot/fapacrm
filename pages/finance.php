@@ -1166,38 +1166,52 @@ const BUY_API = 'api_buy_console.php';
 let BUY_CSRF = '';
 const buyEsc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function buyBadge(text, cls) { return '<span class="badge bg-' + cls + '">' + buyEsc(text) + '</span>'; }
+async function buyFetch(url, opts) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 20000);
+  try {
+    const r = await fetch(url, Object.assign({}, opts || {}, {signal: ctl.signal}));
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return await r.json();
+  } finally { clearTimeout(timer); }
+}
 async function buyLoad() {
-  const list = await fetch(BUY_API + '?action=list').then(r => r.json());
-  if (!list.success) { document.getElementById('buyTable').tBodies[0].innerHTML =
-    '<tr><td colspan="9" class="text-danger">' + buyEsc(list.error) + '</td></tr>'; return; }
-  BUY_CSRF = list.csrf || BUY_CSRF;
-  document.getElementById('buyFetched').textContent = 'обновлено ' + list.fetched_at + ' UTC';
-  const active = list.data.filter(r => r.status === 10 || r.status === 1).length;
-  const paused = list.data.filter(r => r.status === 0).length;
-  const test = list.data.filter(r => r.test_active).length;
-  document.getElementById('buyCounts').innerHTML =
-    buyBadge('Всего ' + list.count, 'secondary') + buyBadge('Активных ' + active, 'success') +
-    buyBadge('Пауза ' + paused, 'warning') + buyBadge('Тест ' + test, 'info');
-  document.getElementById('buyTable').tBodies[0].innerHTML = list.data.map(r => {
-    const cls = (r.status === 10 || r.status === 1) ? 'success' : r.status === 0 ? 'warning' : 'secondary';
-    const g = r.guard || {};
-    const guard = r.test_active ? '🧪 тест до ' + buyEsc(r.test_expires_at)
-      : (!r.api_ok ? 'API недоступен' : (g.off_day ? 'гард off ' + buyEsc(g.off_day) : '—'));
-    return '<tr><td>' + buyEsc(r.domain) + '</td><td>' + r.cid + '</td><td>' +
-      buyBadge(r.status_label, cls) + '</td><td>' + guard + '</td><td>$' + Number(r.spend).toFixed(4) +
-      '</td><td>' + Number(r.clicks).toFixed(0) + '</td><td>$' + Number(r.revenue).toFixed(4) +
-      '</td><td>' + (r.roi === null ? 'н/д' : Number(r.roi).toFixed(1) + '%') + '</td><td>' +
-      '<button class="btn btn-sm btn-outline-success" onclick="buyAct(\'campaign_activate\',' + r.cid + ',' + r.domain_id + ')">▶</button> ' +
-      '<button class="btn btn-sm btn-outline-danger" onclick="buyAct(\'campaign_pause\',' + r.cid + ',' + r.domain_id + ')">⏸</button> ' +
-      '<button class="btn btn-sm btn-outline-info" onclick="buyAct(\'' + (r.test_active ? 'test_off' : 'test_on') + '\',' + r.cid + ',' + r.domain_id + ')">🧪</button> ' +
-      '<a class="btn btn-sm btn-outline-primary" href="menu.php?page=finance_geo&domain_id=' + r.domain_id + '" target="_blank">GEO ↗</a>' +
-      '</td></tr>';
-  }).join('');
-  const log = await fetch(BUY_API + '?action=log&limit=30').then(r => r.json());
-  document.getElementById('buyLog').innerHTML = log.success ? log.data.map(x =>
-    '<div>' + buyEsc(x.ts) + ' · ' + buyEsc(x.actor) + ' · cid=' + x.campaign_id +
-    ' · <b>' + buyEsc(x.action) + '</b> · ' + buyEsc(x.result) +
-    (x.error ? ' · ' + buyEsc(x.error) : '') + '</div>').join('') : 'нет записей';
+  const table = document.getElementById('buyTable').tBodies[0];
+  try {
+    const list = await buyFetch(BUY_API + '?action=list');
+    if (!list.success) throw new Error(list.error || 'ошибка API');
+    BUY_CSRF = list.csrf || BUY_CSRF;
+    document.getElementById('buyFetched').textContent = 'обновлено ' + list.fetched_at + ' UTC';
+    const active = list.data.filter(r => r.status === 10 || r.status === 1).length;
+    const paused = list.data.filter(r => r.status === 0).length;
+    const test = list.data.filter(r => r.test_active).length;
+    document.getElementById('buyCounts').innerHTML =
+      buyBadge('Всего ' + list.count, 'secondary') + buyBadge('Активных ' + active, 'success') +
+      buyBadge('Пауза ' + paused, 'warning') + buyBadge('Тест ' + test, 'info');
+    table.innerHTML = list.data.map(r => {
+      const cls = (r.status === 10 || r.status === 1) ? 'success' : r.status === 0 ? 'warning' : 'secondary';
+      const g = r.guard || {};
+      const guard = r.test_active ? '🧪 тест до ' + buyEsc(r.test_expires_at)
+        : (!r.api_ok ? 'API недоступен' : (g.off_day ? 'гард off ' + buyEsc(g.off_day) : '—'));
+      return '<tr><td>' + buyEsc(r.domain) + '</td><td>' + r.cid + '</td><td>' +
+        buyBadge(r.status_label, cls) + '</td><td>' + guard + '</td><td>$' + Number(r.spend).toFixed(4) +
+        '</td><td>' + Number(r.clicks).toFixed(0) + '</td><td>$' + Number(r.revenue).toFixed(4) +
+        '</td><td>' + (r.roi === null ? 'н/д' : Number(r.roi).toFixed(1) + '%') + '</td><td>' +
+        '<button class="btn btn-sm btn-outline-success" onclick="buyAct(\'campaign_activate\',' + r.cid + ',' + r.domain_id + ')">▶</button> ' +
+        '<button class="btn btn-sm btn-outline-danger" onclick="buyAct(\'campaign_pause\',' + r.cid + ',' + r.domain_id + ')">⏸</button> ' +
+        '<button class="btn btn-sm btn-outline-info" onclick="buyAct(\'' + (r.test_active ? 'test_off' : 'test_on') + '\',' + r.cid + ',' + r.domain_id + ')">🧪</button> ' +
+        '<a class="btn btn-sm btn-outline-primary" href="menu.php?page=finance_geo&domain_id=' + r.domain_id + '" target="_blank">GEO ↗</a>' +
+        '</td></tr>';
+    }).join('');
+    const log = await buyFetch(BUY_API + '?action=log&limit=30');
+    document.getElementById('buyLog').innerHTML = log.success ? log.data.map(x =>
+      '<div>' + buyEsc(x.ts) + ' · ' + buyEsc(x.actor) + ' · cid=' + x.campaign_id +
+      ' · <b>' + buyEsc(x.action) + '</b> · ' + buyEsc(x.result) +
+      (x.error ? ' · ' + buyEsc(x.error) : '') + '</div>').join('') : 'нет записей';
+  } catch (e) {
+    table.innerHTML = '<tr><td colspan="9" class="text-danger">Ошибка загрузки: ' + buyEsc(e.message) + '</td></tr>';
+    document.getElementById('buyLog').textContent = 'журнал недоступен';
+  }
 }
 async function buyAct(action, cid, did) {
   if (!confirm(action + ' для РК ' + cid + '?')) return;
@@ -1205,8 +1219,10 @@ async function buyAct(action, cid, did) {
   fd.set('action', action); fd.set('campaign_id', String(cid)); fd.set('domain_id', String(did));
   fd.set('_csrf', BUY_CSRF);
   if (action === 'test_on') fd.set('hours', '24');
-  const r = await fetch(BUY_API, {method:'POST', body:fd}).then(x => x.json());
-  if (!r.success) alert(r.error || 'ошибка действия');
+  try {
+    const r = await buyFetch(BUY_API, {method:'POST', body:fd});
+    if (!r.success) throw new Error(r.error || 'ошибка действия');
+  } catch (e) { alert(e.message); }
   await buyLoad();
 }
 buyLoad();

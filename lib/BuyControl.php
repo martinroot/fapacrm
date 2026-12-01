@@ -20,6 +20,21 @@ final class BuyControl
     };
   }
 
+  /** POST /campaigns отдаёт state.id строкой ('active', 'paused', ...). */
+  public static function stateStatus($state): int
+  {
+    $id = strtolower((string)(is_array($state) ? ($state['id'] ?? '') : ''));
+    return match ($id) {
+      'active' => 10,
+      'paused' => 0,
+      'moderation' => 200,
+      'blocked' => 140,
+      'pending' => 20,
+      'no_money' => 120,
+      default => -1,
+    };
+  }
+
   public static function testModeActive(?array $row): bool
   {
     if (!is_array($row) || empty($row['expires_at'])) return false;
@@ -74,7 +89,8 @@ final class BuyControl
         $out[(int)$c['id']] = [
           'id' => (int)$c['id'],
           'name' => (string)($c['name'] ?? ''),
-          'status' => (int)($c['state']['id'] ?? ($row['state']['id'] ?? -1)),
+          'status' => self::stateStatus($c['state'] ?? ($row['state'] ?? [])),
+          'status_label' => (string)(($c['state']['label'] ?? ($row['state']['label'] ?? ''))),
           'dayMoneyLimit' => $row['dayMoneyLimit'] ?? null,
           'clicks' => $row['clicks'] ?? null,
           'spend' => $row['moneyOut'] ?? null,

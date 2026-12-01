@@ -195,14 +195,16 @@ if ($action === 'list') {
   while ($q && ($x = $q->fetch_assoc())) $registry[] = $x;
   $token = $registry ? bc_token($db, (int)$registry[0]['campaign_id']) : '';
   $ctl = new BuyControl($db, $token);
+  $all = $ctl->campaigns(); // один батч вместо 23 одиночных GET
   $guard = [];
   $raw = @file_get_contents('/var/lib/kadam-buy-guard-v1.json');
   if ($raw !== false) { $g = json_decode($raw, true); if (is_array($g)) $guard = $g; }
   $rows = [];
   foreach ($registry as $x) {
     $cid = (int)$x['campaign_id'];
-    $live = $ctl->campaign($cid);
+    $live = $all[$cid] ?? $ctl->campaign($cid);
     $status = (int)($live['status'] ?? -1);
+    $statusLabel = !empty($live['status_label']) ? (string)$live['status_label'] : BuyControl::statusLabel($status);
     $ctl->statusCache($cid, (int)$x['domain_id'], $status,
       isset($live['dayMoneyLimit']) ? (float)$live['dayMoneyLimit'] : null,
       $live ? null : 'Kadam API unavailable');
@@ -218,7 +220,7 @@ if ($action === 'list') {
     }
     $rows[] = [
       'domain_id' => (int)$x['domain_id'], 'domain' => (string)$x['domain'], 'cid' => $cid,
-      'status' => $status, 'status_label' => BuyControl::statusLabel($status),
+      'status' => $status, 'status_label' => $statusLabel,
       'day_limit' => $live['dayMoneyLimit'] ?? null,
       'spend' => $spend, 'revenue' => $rev, 'clicks' => $clicks,
       'roi' => $spend > 0 ? (($rev - $spend) / $spend * 100) : null,
