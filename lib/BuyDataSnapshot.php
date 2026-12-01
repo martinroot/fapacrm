@@ -129,6 +129,25 @@ final class BuyDataSnapshot
     return ['from'=>$from->format('Y-m-d'), 'to_exclusive'=>$to->format('Y-m-d'), 'timezone'=>$timezone];
   }
 
+  public static function timezoneOffsetHours(string $timezone, ?DateTimeImmutable $at = null): int
+  {
+    $zone = self::timezoneObject($timezone);
+    $instant = ($at ?? new DateTimeImmutable('now', $zone))->setTimezone($zone);
+    $offset = $instant->getOffset();
+    if ($offset % 3600 !== 0) throw new InvalidArgumentException('provider timezone must use a whole-hour offset');
+    return intdiv($offset, 3600);
+  }
+
+  /** Epoch bounds let MySQL compare TIMESTAMP rows independent of DB session timezone. */
+  public static function epochWindow(array $window): array
+  {
+    $window = self::normalizeWindow($window);
+    $zone = self::timezoneObject($window['timezone']);
+    $from = new DateTimeImmutable($window['from'] . ' 00:00:00', $zone);
+    $to = new DateTimeImmutable($window['to_exclusive'] . ' 00:00:00', $zone);
+    return ['from'=>$from->getTimestamp(), 'to_exclusive'=>$to->getTimestamp()];
+  }
+
   /** Convert internal half-open date range to APIs that require inclusive dateTo. */
   public static function providerInclusiveEnd(array $window): string
   {

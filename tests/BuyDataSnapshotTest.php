@@ -51,4 +51,9 @@ $window7 = BuyDataSnapshot::windowForDays(7, 'UTC+03:00', new DateTimeImmutable(
 t(($window7['from'] ?? '') === '2026-11-25', 'seven day window starts at expected local date');
 t(($window7['to_exclusive'] ?? '') === '2026-12-02', 'seven day window is half open');
 t(BuyDataSnapshot::providerInclusiveEnd($window7) === '2026-12-01', 'inclusive API adapter end');
+$epoch = BuyDataSnapshot::epochWindow($window7);
+$tz = new DateTimeZone('+03:00');
+t($epoch['from'] === (new DateTimeImmutable('2026-11-25 00:00:00', $tz))->getTimestamp(), 'epoch boundary honors UTC+03');
+t($epoch['to_exclusive'] === (new DateTimeImmutable('2026-12-02 00:00:00', $tz))->getTimestamp(), 'exclusive epoch boundary');
+t(BuyDataSnapshot::timezoneOffsetHours('UTC+03:00') === 3, 'Kadam timezone offset');
 echo "PASS BuyDataSnapshot\n";
