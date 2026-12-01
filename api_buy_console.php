@@ -49,12 +49,13 @@ function bc_req(string $method, string $path, string $token, ?array $body = null
   $j = json_decode((string)$raw, true);
   return ['http' => $http, 'json' => is_array($j) ? $j : [], 'raw' => (string)$raw];
 }
-function bc_token(mysqli $db, int $cid): string {
+function bc_token(mysqli $db, int $cid, bool $validate = true): string {
   $q = $db->query("SELECT params_json FROM crm_cron_jobs WHERE connector='kadam_cost_v1' AND is_enabled=1 ORDER BY updated_at DESC LIMIT 20");
   while ($q && ($x = $q->fetch_row())) {
     $p = json_decode((string)$x[0], true);
     $t = (string)($p['bearer'] ?? ($p['api_key'] ?? ''));
     if ($t === '') continue;
+    if (!$validate) return $t;
     $r = bc_req('GET', '/campaigns/' . $cid, $t);
     if (!empty($r['json']['success']) && (int)($r['json']['data']['id'] ?? 0) === $cid) return $t;
   }
@@ -193,9 +194,10 @@ if ($action === 'list') {
                    ORDER BY d.domain");
   $registry = [];
   while ($q && ($x = $q->fetch_assoc())) $registry[] = $x;
-  $token = $registry ? bc_token($db, (int)$registry[0]['campaign_id']) : '';
+  $token = $registry ? bc_token($db, (int)$registry[0]['campaign_id'], false) : '';
   $ctl = new BuyControl($db, $token);
-  $all = $ctl->campaigns(); // один батч вместо 23 одиночных GET
+  $all = $ctl->campaigns(); // один запрос POST /campaigns на все кампании
+  $listCalls = $ctl->apiCalls();
   $guard = [];
   $raw = @file_get_contents('/var/lib/kadam-buy-guard-v1.json');
   if ($raw !== false) { $g = json_decode($raw, true); if (is_array($g)) $guard = $g; }
@@ -231,6 +233,7 @@ if ($action === 'list') {
     ];
   }
   bc_out(['success' => true, 'data' => $rows, 'count' => count($rows),
+          'api_calls' => $listCalls,
           'fetched_at' => gmdate('Y-m-d H:i:s'), 'csrf' => csrf_token()]);
 }
 

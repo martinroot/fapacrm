@@ -4,7 +4,11 @@ declare(strict_types=1);
 /** BuyControl — единая точка работы с Kadam v1 и аудитом закупа. Секреты не хранятся. */
 final class BuyControl
 {
+  private int $apiCalls = 0;
+
   public function __construct(private mysqli $db, private string $token) {}
+
+  public function apiCalls(): int { return $this->apiCalls; }
 
   public static function statusLabel(int $s): string
   {
@@ -44,6 +48,7 @@ final class BuyControl
 
   public function api(string $method, string $path, ?array $body = null): array
   {
+    $this->apiCalls++;
     $ch = curl_init('https://partners.kadam.net/api/v1' . $path);
     $headers = ['Authorization: Bearer ' . $this->token, 'Accept: application/json', 'User-Agent: curl/8.5.0'];
     $opt = [
@@ -74,11 +79,12 @@ final class BuyControl
     ];
   }
 
-  /** POST /campaigns: data.rows[], внутри row.campaign.id. */
-  public function campaigns(int $perPage = 100): array
+  /** POST /campaigns: data.rows[], внутри row.campaign.id. Один запрос на все кампании. */
+  public function campaigns(int $perPage = 500): array
   {
     $out = [];
-    for ($page = 1; $page <= 20; $page++) {
+    $page = 1;
+    do {
       $r = $this->api('POST', '/campaigns', ['page' => $page, 'perPage' => $perPage, 'filters' => ['archive' => 0]]);
       if (!$r['ok']) break;
       $rows = $r['json']['data']['rows'] ?? [];
@@ -96,8 +102,9 @@ final class BuyControl
           'spend' => $row['moneyOut'] ?? null,
         ];
       }
-      if (count($rows) < $perPage) break;
-    }
+      $total = (int)($r['json']['data']['totalRows'] ?? count($rows));
+      $page++;
+    } while (count($out) < $total && $page <= 10);
     return $out;
   }
 
