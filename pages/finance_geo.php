@@ -321,6 +321,8 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
     <div class="mt-2 d-flex flex-wrap gap-1">
       <button class="btn btn-sm btn-outline-primary" onclick="geoRefresh(1)">⟳ Kadam + MyBid</button>
       <button id="gcAccountBtn" class="btn btn-sm btn-outline-dark" onclick="geoToggleAccount()">🌐 Весь аккаунт</button>
+      <label class="small text-secondary align-self-center mb-0">EPM &gt;</label>
+      <input id="gcMinEpm" class="form-control form-control-sm" style="width:85px" value="0" title="только строки с EPM больше порога; 0 = без фильтра" onchange="geoRefresh(1)">
       <span id="gcMode" class="small text-secondary align-self-center"></span>
       <button class="btn btn-sm btn-outline-info geo-domain-only" onclick="geoApplySettings()">💾 Алгоритм</button>
       <button class="btn btn-sm btn-warning geo-domain-only" onclick="geoTest('on')">🧪 Тест</button>
@@ -339,7 +341,7 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
   </div>
   <div class="table-responsive p-2">
     <table class="table table-sm table-striped mb-0">
-      <thead class="table-light"><tr><th>Дата</th><th>Гео</th><th class="text-end">Клики</th><th class="text-end">Показы</th><th class="text-end">Доход $</th><th class="text-end">CPM $</th><th class="text-end">EPC $</th></tr></thead>
+      <thead class="table-light"><tr><th>Дата</th><th>Гео</th><th class="text-end">Клики</th><th class="text-end">Показы</th><th class="text-end">Доход $</th><th class="text-end">EPM $</th><th class="text-end">EPC $</th></tr></thead>
       <tbody id="accBody"><tr><td colspan="7" class="text-center text-secondary">загрузка…</td></tr></tbody>
     </table>
   </div>
@@ -545,7 +547,7 @@ function geoToggleAccount() {
 }
 async function geoLoadAccount(fresh) {
   const days = document.getElementById('gcDays').value;
-  const r = await geoFetch(GEO_API + '?action=account_geo&days=' + days + '&fresh=' + (fresh ? 1 : 0));
+  const r = await geoFetch(GEO_API + '?action=account_geo&days=' + days + '&min_epm=' + encodeURIComponent(document.getElementById('gcMinEpm').value) + '&fresh=' + (fresh ? 1 : 0));
   if (!r.success) throw new Error(r.error || 'account_geo');
   const body = document.getElementById('accBody');
   body.innerHTML = (r.rows || []).map(x =>
@@ -553,11 +555,11 @@ async function geoLoadAccount(fresh) {
     '<td class="text-end">' + Number(x.clicks).toFixed(0) + '</td>' +
     '<td class="text-end">' + Number(x.impressions).toFixed(0) + '</td>' +
     '<td class="text-end">$' + Number(x.money).toFixed(4) + '</td>' +
-    '<td class="text-end">$' + Number(x.cpm).toFixed(4) + '</td>' +
+    '<td class="text-end">$' + Number(x.epm).toFixed(4) + '</td>' +
     '<td class="text-end">$' + Number(x.epc).toFixed(6) + '</td></tr>').join('') ||
     '<tr><td colspan="7" class="text-center text-secondary">нет данных</td></tr>';
   document.getElementById('accMeta').textContent = r.from + '…' + r.to + ' · кампаний ' + r.campaigns +
-    ' · строк ' + (r.rows || []).length + (r.cached ? ' · кэш' : '');
+    ' · строк ' + (r.rows || []).length + ' · EPM>' + r.min_epm + (r.cached ? ' · кэш' : '');
   const k = (r.kadam || []).slice(0, 25);
   document.getElementById('accKadam').innerHTML = '<b>Kadam, гео за период (без даты):</b> ' +
     k.map(x => geoEsc(x.cc) + ' ' + Number(x.clicks).toFixed(0) + 'кл/$' + Number(x.spend).toFixed(2)).join(' · ');

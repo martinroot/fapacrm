@@ -6,6 +6,25 @@ final class BuySuggest
 {
   public const MIN_BID = 0.0001;
 
+
+  /** Аккаунтный geo-срез: убрать 0 показов, опционально EPM > порога, сортировка по показам. */
+  public static function accountRows(array $rows, float $minEpm): array
+  {
+    $out = [];
+    foreach ($rows as $r) {
+      if ((int)($r['impressions'] ?? 0) <= 0) continue;
+      $epm = ((float)($r['money'] ?? 0) / (float)$r['impressions']) * 1000;
+      if ($minEpm > 0 && $epm <= $minEpm) continue;
+      $r['epm'] = round($epm, 6);
+      $out[] = $r;
+    }
+    usort($out, static function ($a, $b) {
+      $i = (int)($b['impressions'] ?? 0) <=> (int)($a['impressions'] ?? 0);
+      return $i ?: ((float)($b['money'] ?? 0) <=> (float)($a['money'] ?? 0));
+    });
+    return $out;
+  }
+
   public static function clamp(float $v, float $min, float $max): float
   {
     return round(max($min, min($max, $v)), 6);

@@ -319,9 +319,11 @@ if ($action === 'account_geo') {
       'epc' => $clicks > 0 ? round($money / $clicks, 6) : 0.0,
     ];
   }
-  usort($rows, static fn($a, $b) => ($b['date'] <=> $a['date']) ?: ($b['money'] <=> $a['money']));
+  $minEpm = max(0.0, min(100000.0, (float)req_str('min_epm', '0')));
+  $rows = BuySuggest::accountRows($rows, $minEpm);
 
   bc_out(['success' => true, 'from' => $from, 'to' => $to, 'days' => $days,
+          'min_epm' => $minEpm,
           'campaigns' => count($ids), 'kadam' => $kadam, 'rows' => $rows,
           'totals' => $mb['totals'], 'truncated' => (bool)$mb['truncated'],
           'cached' => (bool)$mb['cached']]);

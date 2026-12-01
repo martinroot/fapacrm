@@ -15,6 +15,21 @@ t($s['suggested_bid'] > 0.0001 && $s['suggested_bid'] <= 0.0215, 'clamped bid');
 t($s['suggested_bid'] < $s['cpc_target'], 'overload reduces bid');
 t(BuySuggest::make(['money'=>0,'impressions'=>0,'clicks'=>0,'visitors'=>0], [])['suggested_bid'] === 0.0001, 'minimum bid fallback');
 t(BuySuggest::clamp(9.9, 0.0001, 0.0215) === 0.0215, 'clamp high');
+t(count(BuySuggest::accountRows([
+  ['date'=>'2026-12-01','cc'=>'US','money'=>1.0,'impressions'=>1000,'clicks'=>10],
+  ['date'=>'2026-12-01','cc'=>'RU','money'=>0.5,'impressions'=>0,'clicks'=>1],
+  ['date'=>'2026-12-01','cc'=>'DE','money'=>0.2,'impressions'=>100,'clicks'=>2],
+], 0)) === 2, 'zero impressions excluded');
+$ar = BuySuggest::accountRows([
+  ['date'=>'2026-12-01','cc'=>'US','money'=>1.0,'impressions'=>1000,'clicks'=>10],
+  ['date'=>'2026-12-01','cc'=>'DE','money'=>0.2,'impressions'=>100,'clicks'=>2],
+], 0);
+t($ar[0]['cc'] === 'US', 'sorted by impressions desc');
+t(count(BuySuggest::accountRows([
+  ['date'=>'x','cc'=>'US','money'=>1.0,'impressions'=>1000,'clicks'=>10],
+  ['date'=>'x','cc'=>'DE','money'=>0.001,'impressions'=>1000,'clicks'=>1],
+], 0.5)) === 1, 'min EPM filter');
+t(abs(BuySuggest::accountRows([['date'=>'x','cc'=>'US','money'=>1.0,'impressions'=>1000,'clicks'=>10]], 0)[0]['epm'] - 1.0) < 1e-9, 'epm field');
 t(MyBidMcp::validPeriod(30) === true, 'period 30 ok');
 t(MyBidMcp::validPeriod(32) === true, 'period 32 ok');
 t(MyBidMcp::validPeriod(33) === false, 'period > 32 rejected');
