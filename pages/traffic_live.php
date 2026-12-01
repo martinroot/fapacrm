@@ -14,6 +14,22 @@ $dbs = []; $domId = [];
 $q = $db->query("SELECT id, domain, db_name FROM crm_domains WHERE status='live' AND db_name<>''");
 while ($q && ($x=$q->fetch_assoc())) { $dbs[$x['domain']] = $x['db_name']; $domId[$x['domain']] = (int)$x['id']; }
 
+/* Не у всех live-доменов есть таблица clicks (например analfluxtube.ru).
+   UNION ALL по несуществующей таблице даёт "SELECT command denied" ещё до
+   проверки её существования — отфильтровываем по information_schema. */
+if ($dbs) {
+  $in = implode(',', array_map(static function ($v) use ($db) {
+    return "'" . $db->real_escape_string((string)$v) . "'";
+  }, array_values(array_unique($dbs))));
+  $tq = @$db->query("SELECT TABLE_SCHEMA FROM information_schema.TABLES
+                      WHERE TABLE_NAME='clicks' AND TABLE_SCHEMA IN ($in)");
+  $have = [];
+  while ($tq && ($tx = $tq->fetch_assoc())) $have[$tx['TABLE_SCHEMA']] = true;
+  foreach ($dbs as $dom => $dbn) {
+    if (!isset($have[$dbn])) { unset($dbs[$dom], $domId[$dom]); }
+  }
+}
+
 /* per-minute aggregate across all domain DBs */
 $byMin = [];   // 'Y-m-d H:i' => ['c'=>clicks,'sp'=>spend,'l2'=>lead2]
 $topDom = [];  // domain => clicks in window
