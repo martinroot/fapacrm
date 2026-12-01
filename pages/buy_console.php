@@ -11,5 +11,8 @@ if ($cid > 0 && $did <= 0) {
 }
 $url = 'menu.php?page=finance' . ($did > 0 ? '&domain_id=' . $did : '') . '#buy';
 header('Location: ' . $url, true, 302);
+// menu.php уже отдал HTML до подключения страницы — нужен fallback.
+echo '<meta http-equiv="refresh" content="0;url=' . h($url) . '">';
+echo '<script>location.replace(' . json_encode($url) . ');</script>';
 echo '<a href="' . h($url) . '">Продолжить в Финансах</a>';
 exit;
