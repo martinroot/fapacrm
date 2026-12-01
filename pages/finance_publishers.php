@@ -53,7 +53,9 @@ $clone = (string)$domain['db_name'];
 $pubOur = []; $land = [];
 if (preg_match('/^[A-Za-z0-9_]+$/', $clone)) {
   try {
-    $r = $db->query("SELECT c1, COUNT(*) n, SUM(js>0) js_ok, ROUND(SUM(cost),6) cost, ROUND(SUM(revenue),6) rev
+    $r = $db->query("SELECT c1, COUNT(*) n, SUM(js>0) js_ok,
+                            COUNT(DISTINCT CASE WHEN js>0 THEN click_id END) js_unique,
+                            ROUND(SUM(cost),6) cost, ROUND(SUM(revenue),6) rev
                      FROM `$clone`.clicks WHERE ts>=UTC_DATE() AND campaign_id='" . $db->real_escape_string((string)$cid) . "'
                        AND c1<>'' GROUP BY c1");
     while ($r && ($x = $r->fetch_assoc())) $pubOur[(string)$x['c1']] = $x;
@@ -76,18 +78,18 @@ if ($r && ($x = $r->fetch_row())) $domainRev = (float)$x[0];
 
 $q = $db->query('SELECT * FROM crm_publisher_filter WHERE domain_id=' . $domainId . ' LIMIT 1');
 $crit = ($q && ($x = $q->fetch_assoc())) ? $x : PublisherFilter::defaults();
-$pubClicksTotal = max(1, array_sum(array_column($pubOur, 'n')));
+$pubVisitorTotal = max(1, array_sum(array_column($pubOur, 'js_unique')));
 
 $rows = [];
 foreach ($siteRows as $s) {
   $o = $pubOur[$s['zone']] ?? null;
   $l = $land[$s['zone']] ?? null;
-  $rev = ($o && (float)($o['rev'] ?? 0) > 0) ? (float)$o['rev'] : ($o ? $domainRev * (int)$o['n'] / $pubClicksTotal : 0.0);
+  $rev = ($o && (float)($o['rev'] ?? 0) > 0) ? (float)$o['rev'] : ($o ? $domainRev * (int)($o['js_unique'] ?? 0) / $pubVisitorTotal : 0.0);
   $row = [
     'zone' => $s['zone'], 'bl' => $s['bl'], 'views' => $s['views'], 'k_clicks' => $s['clicks'],
     'spend' => $s['spend'], 'roi' => $s['roi'], 'cpm' => $s['cpm'], 'bid' => $s['bid'],
-    'our_clicks' => $o ? (int)$o['n'] : 0,
-    'js_pct' => ($o && (int)$o['n'] > 0) ? round((int)$o['js_ok'] / (int)$o['n'] * 100, 1) : 0.0,
+    'visitors' => $o ? (int)($o['js_unique'] ?? 0) : 0,
+    'js_pct' => $s['clicks'] > 0 ? round((int)($o['js_unique'] ?? 0) / $s['clicks'] * 100, 1) : 0.0,
     'our_cost' => $o ? (float)$o['cost'] : 0.0,
     'our_rev' => $rev, 'rev_est' => !($o && (float)($o['rev'] ?? 0) > 0),
     'deep' => $vmDepth, 'w10' => $l ? (int)$l['w10'] : 0,
@@ -123,9 +125,11 @@ foreach ($siteRows as $s) {
 <div class="table-responsive">
   <table class="table table-sm table-striped table-hover align-middle">
     <thead class="table-light"><tr>
-      <th>macrosId</th><th>BL</th><th class="text-end">Показы</th><th class="text-end">Клики Kadam</th>
+      <th>macrosId</th><th>BL</th><th class="text-end">Клики Kadam</th>
+      <th class="text-end" title="уникальный click_id с js=1 — уникальный посетитель">Уник. JS</th>
+      <th class="text-end">Показы</th>
       <th class="text-end">Расход</th><th class="text-end">ROI</th><th class="text-end">CPM</th>
-      <th class="text-end">Наши клики</th><th class="text-end">JS %</th><th class="text-end">Наш расход</th>
+      <th class="text-end" title="уникальные JS-посетители / клики Kadam">JS %</th><th class="text-end">Наш расход</th>
       <th class="text-end">Наш доход</th><th class="text-end">Глубина</th><th class="text-end">10s+</th>
       <th class="text-end">Views/user</th><th>Качество</th>
     </tr></thead>
@@ -135,12 +139,12 @@ foreach ($siteRows as $s) {
       <tr<?= $r['why'] ? ' class="table-danger"' : '' ?>>
         <td><code><?= pf_h($r['zone']) ?></code></td>
         <td><?= $r['bl'] ? '<span class="badge text-bg-danger">BL</span>' : '—' ?></td>
-        <td class="text-end"><?= pf_num($r['views'], 0) ?></td>
         <td class="text-end"><?= pf_num($r['k_clicks'], 0) ?></td>
+        <td class="text-end"><?= (int)$r['visitors'] ?></td>
+        <td class="text-end"><?= pf_num($r['views'], 0) ?></td>
         <td class="text-end">$<?= pf_num($r['spend'], 4) ?></td>
         <td class="text-end" style="color:<?= $r['roi'] < 0 ? '#b00' : '#080' ?>"><?= pf_num($r['roi'], 1) ?>%</td>
         <td class="text-end">$<?= pf_num($r['cpm'], 4) ?></td>
-        <td class="text-end"><?= (int)$r['our_clicks'] ?></td>
         <td class="text-end" style="color:<?= $r['js_pct'] == 0 ? '#b00' : '#080' ?>"><?= pf_num($r['js_pct'], 1) ?>%</td>
         <td class="text-end">$<?= pf_num($r['our_cost'], 4) ?></td>
         <td class="text-end" title="<?= $r['rev_est'] ? 'оценка по доле кликов' : 'доход из кликов' ?>"><?= $r['our_rev'] > 0 ? ($r['rev_est'] ? '~' : '') . '$' . pf_num($r['our_rev'], 4) : '—' ?></td>
@@ -154,7 +158,7 @@ foreach ($siteRows as $s) {
   </table>
 </div>
 <div class="small text-secondary px-2 pb-3">
-  Kadam — показы/клики/расход/ROI/CPM. Наши метрики — из <code><?= pf_h($clone) ?>.clicks</code> (<code>c1 = site_id</code>) и <code>landing_events</code>.
+  Kadam — клики/показы/расход/ROI/CPM. «Уник. JS» — уникальный <code>click_id</code> с <code>js=1</code>, то есть уникальный посетитель; JS % = уник. JS / клики Kadam. «Наш доход» без пер-паблишер атрибуции показан оценкой <code>~</code>. Наши метрики — из <code><?= pf_h($clone) ?>.clicks</code> (<code>c1 = site_id</code>) и <code>landing_events</code>.
   Глубина — VibeMetrics по дому, «Наш доход» без пер-паблишер атрибуции показан оценкой <code>~</code>.
 </div>
 <script>
