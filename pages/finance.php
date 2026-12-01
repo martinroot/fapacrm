@@ -937,11 +937,11 @@ $total_avg_t  = ($total_visits > 0) ? ($total_time_w / $total_visits) : 0.0;
 $total_kc     = ($total_visits > 0) ? ($total_clicks / $total_visits) : 0.0;
 $total_v2k    = ($total_visits > 0) ? ($total_visits / 2000.0 * 100.0) : 0.0;
 
-echo '<table>';
+echo '<table><caption id="buyCaption" class="small-muted text-start" style="caption-side:top">Закуп: загрузка…</caption>';
 echo '<tr>
   <th>Topic</th>
   <th class="compact" title="Открыть сайт в новой вкладке">Site</th>
-  <th>Отлив</th>
+  <th>Закуп: статус / управление</th>
   <th>Вердикт</th>
   <th>Spend<br>сеткa</th>
   <th>Rev<br>сеткa</th>
@@ -1040,10 +1040,18 @@ $geoBtn = $geoDid > 0
         : '<span class="status-badge status-work">WORK</span>';
   }
 
-  echo '<tr style="'.$rowStyle.'">';
+  echo '<tr style="'.$rowStyle.'" data-buy-cid="'.(int)($r['campaign_id'] ?? 0).'" data-buy-did="'.(int)($r['did'] ?? 0).'">';
   echo '<td class="name">'.h($r['topic']).$noteBadge.'</td>';
   echo '<td class="center">'.$siteBtn.'</td>';
-  echo '<td class="center">'.$stBadge.'</td>';
+  $buyCid = (int)($r['campaign_id'] ?? 0);
+  $buyDid = (int)($r['did'] ?? 0);
+  echo '<td class="center">'
+     . '<span class="status-badge status-work" data-buy-status title="загрузка…">…</span>'
+     . '<div class="btn-group btn-group-sm mt-1" role="group">'
+     . '<button class="btn btn-outline-success" title="Активировать РК" onclick="buyAct(\'campaign_activate\',' . $buyCid . ',' . $buyDid . ')">▶</button>'
+     . '<button class="btn btn-outline-danger" title="Пауза РК" onclick="buyAct(\'campaign_pause\',' . $buyCid . ',' . $buyDid . ')">⏸</button>'
+     . '<button class="btn btn-outline-info" title="Тестовый режим 24ч" onclick="buyAct(\'test_on\',' . $buyCid . ',' . $buyDid . ')">🧪</button>'
+     . '</div><div class="small-muted" data-buy-guard></div></td>';
 
   /* Вердикт по деньгам за сегодня.
      test  — пролив меньше 0.05, судить не о чем: на копейках любая случайность
@@ -1150,22 +1158,14 @@ echo '</tr>';
 
 echo '</table>';
 
-/* ---------------- ЕДИНЫЙ КОНТУР ЗАКУПА ---------------- */
-echo '<div id="buy" class="glass" style="margin:14px 0">';
-echo '<h4>🎯 Закуп: статусы РК и управление <span class="small-muted" id="buyFetched"></span></h4>';
-echo '<div id="buyCounts" class="d-flex flex-wrap gap-2 mb-2"></div>';
-echo '<div class="table-responsive"><table class="table table-sm table-striped mb-0" id="buyTable">';
-echo '<thead class="table-light"><tr><th>Домен</th><th>РК</th><th>Статус Kadam</th><th>Гард/тест</th>'
-   . '<th>Spend</th><th>Clicks</th><th>Revenue</th><th>ROI</th><th>Действия</th></tr></thead><tbody>'
-   . '<tr><td colspan="9" class="text-center text-secondary">загрузка…</td></tr></tbody></table></div>';
-echo '<details class="mt-2"><summary>Журнал действий</summary><div id="buyLog" class="small-muted">загрузка…</div></details>';
-echo '</div>';
+/* ---------------- ЖУРНАЛ ДЕЙСТВИЙ (дублирующей таблицы больше нет) ---------------- */
+echo '<details class="mt-2" id="buyLogWrap"><summary>Журнал действий</summary><div id="buyLog" class="small-muted">загрузка…</div></details>';
+
 ?>
 <script>
 const BUY_API = 'api_buy_console.php';
 let BUY_CSRF = '';
 const buyEsc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-function buyBadge(text, cls) { return '<span class="badge bg-' + cls + '">' + buyEsc(text) + '</span>'; }
 async function buyFetch(url, opts) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 20000);
@@ -1176,40 +1176,42 @@ async function buyFetch(url, opts) {
   } finally { clearTimeout(timer); }
 }
 async function buyLoad() {
-  const table = document.getElementById('buyTable').tBodies[0];
+  const cap = document.getElementById('buyCaption');
   try {
     const list = await buyFetch(BUY_API + '?action=list');
     if (!list.success) throw new Error(list.error || 'ошибка API');
     BUY_CSRF = list.csrf || BUY_CSRF;
-    document.getElementById('buyFetched').textContent = 'обновлено ' + list.fetched_at + ' UTC';
     const active = list.data.filter(r => r.status === 10 || r.status === 1).length;
     const paused = list.data.filter(r => r.status === 0).length;
     const test = list.data.filter(r => r.test_active).length;
-    document.getElementById('buyCounts').innerHTML =
-      buyBadge('Всего ' + list.count, 'secondary') + buyBadge('Активных ' + active, 'success') +
-      buyBadge('Пауза ' + paused, 'warning') + buyBadge('Тест ' + test, 'info');
-    table.innerHTML = list.data.map(r => {
-      const cls = (r.status === 10 || r.status === 1) ? 'success' : r.status === 0 ? 'warning' : 'secondary';
-      const g = r.guard || {};
-      const guard = r.test_active ? '🧪 тест до ' + buyEsc(r.test_expires_at)
-        : (!r.api_ok ? 'API недоступен' : (g.off_day ? 'гард off ' + buyEsc(g.off_day) : '—'));
-      return '<tr><td>' + buyEsc(r.domain) + '</td><td>' + r.cid + '</td><td>' +
-        buyBadge(r.status_label, cls) + '</td><td>' + guard + '</td><td>$' + Number(r.spend).toFixed(4) +
-        '</td><td>' + Number(r.clicks).toFixed(0) + '</td><td>$' + Number(r.revenue).toFixed(4) +
-        '</td><td>' + (r.roi === null ? 'н/д' : Number(r.roi).toFixed(1) + '%') + '</td><td>' +
-        '<button class="btn btn-sm btn-outline-success" onclick="buyAct(\'campaign_activate\',' + r.cid + ',' + r.domain_id + ')">▶</button> ' +
-        '<button class="btn btn-sm btn-outline-danger" onclick="buyAct(\'campaign_pause\',' + r.cid + ',' + r.domain_id + ')">⏸</button> ' +
-        '<button class="btn btn-sm btn-outline-info" onclick="buyAct(\'' + (r.test_active ? 'test_off' : 'test_on') + '\',' + r.cid + ',' + r.domain_id + ')">🧪</button> ' +
-        '<a class="btn btn-sm btn-outline-primary" href="menu.php?page=finance_geo&domain_id=' + r.domain_id + '" target="_blank">GEO ↗</a>' +
-        '</td></tr>';
-    }).join('');
+    cap.textContent = 'Закуп: всего ' + list.count + ' · активных ' + active +
+      ' · пауза ' + paused + ' · тест ' + test + ' · обновлено ' + list.fetched_at + ' UTC';
+    document.querySelectorAll('tr[data-buy-cid]').forEach(tr => {
+      const cid = Number(tr.dataset.buyCid);
+      const row = list.data.find(x => x.cid === cid);
+      const el = tr.querySelector('[data-buy-status]');
+      if (!el) return;
+      if (!row) { el.textContent = 'РК не в реестре'; el.className = 'status-badge status-stop'; return; }
+      el.textContent = row.status_label;
+      el.className = 'status-badge ' + ((row.status === 10 || row.status === 1) ? 'status-work' : 'status-stop');
+      el.title = row.api_ok ? ('лимит $' + (row.day_limit ?? '?') + ' · CID ' + row.cid) : 'Kadam API недоступен';
+      const guard = tr.querySelector('[data-buy-guard]');
+      if (guard) guard.textContent = row.test_active ? '🧪 тест до ' + String(row.test_expires_at).slice(5, 16)
+        : (row.guard && row.guard.off_day ? 'гард off ' + row.guard.off_day : '');
+      const tb = tr.querySelector('button[onclick*="test_on"],button[onclick*="test_off"]');
+      if (tb && row.test_active) {
+        tb.textContent = '✕ тест';
+        tb.title = 'Снять тестовый режим';
+        tb.setAttribute('onclick', "buyAct('test_off'," + row.cid + "," + row.domain_id + ")");
+      }
+    });
     const log = await buyFetch(BUY_API + '?action=log&limit=30');
     document.getElementById('buyLog').innerHTML = log.success ? log.data.map(x =>
       '<div>' + buyEsc(x.ts) + ' · ' + buyEsc(x.actor) + ' · cid=' + x.campaign_id +
       ' · <b>' + buyEsc(x.action) + '</b> · ' + buyEsc(x.result) +
       (x.error ? ' · ' + buyEsc(x.error) : '') + '</div>').join('') : 'нет записей';
   } catch (e) {
-    table.innerHTML = '<tr><td colspan="9" class="text-danger">Ошибка загрузки: ' + buyEsc(e.message) + '</td></tr>';
+    cap.textContent = 'Закуп: ошибка загрузки — ' + e.message;
     document.getElementById('buyLog').textContent = 'журнал недоступен';
   }
 }
