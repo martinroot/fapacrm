@@ -101,6 +101,13 @@ final class BuySuggest
     return self::clamp($epc / 2, self::MIN_BID, $maxBid);
   }
 
+  /** Разрешённый коридор CPC при применении ставок (границы включаем). */
+  public static function inCpcRange(float $bid, float $min, float $max): bool
+  {
+    if ($min <= 0 || $max <= $min) return false;
+    return $bid >= $min && $bid <= $max;
+  }
+
   public static function clamp(float $v, float $min, float $max): float
   {
     return round(max($min, min($max, $v)), 6);

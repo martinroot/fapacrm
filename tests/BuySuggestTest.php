@@ -67,6 +67,10 @@ $cr = BuySuggest::countryRows([
 ]);
 t($cr[0]['cc'] === 'US' && (int)$cr[0]['impressions'] === 1500 && (int)$cr[0]['days'] === 2, 'country sums');
 t(abs($cr[0]['epm'] - 1.0) < 1e-9 && abs($cr[0]['suggested_bid'] - 0.0215) < 1e-9, 'country metrics');
+t(BuySuggest::inCpcRange(0.0001, 0.0001, 0.0002) === true, 'cpc low bound');
+t(BuySuggest::inCpcRange(0.0002, 0.0001, 0.0002) === true, 'cpc high bound');
+t(BuySuggest::inCpcRange(0.00005, 0.0001, 0.0002) === false, 'cpc below range');
+t(BuySuggest::inCpcRange(0.0003, 0.0001, 0.0002) === false, 'cpc above range');
 t(MyBidMcp::validPeriod(30) === true, 'period 30 ok');
 t(MyBidMcp::validPeriod(32) === true, 'period 32 ok');
 t(MyBidMcp::validPeriod(33) === false, 'period > 32 rejected');

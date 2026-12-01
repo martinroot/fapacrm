@@ -525,6 +525,9 @@ if ($action === 'apply_account_geo') {
   $lead = 0.01;
   foreach ((array)($camp['bids'] ?? []) as $b) if (($b['leadCost'] ?? 0)>0) { $lead=(float)$b['leadCost']; break; }
   $maxBid = bc_max_bid($tok, $targetCid);
+  $minCpc = max(0.0001, min(10.0, (float)req_str('min_cpc', '0.0001')));
+  $maxCpc = max($minCpc, min(10.0, (float)req_str('max_cpc', '0.0002')));
+  $outOfRange = [];
 
   $ccs = [];
   foreach ($geosIn as $g) {
@@ -543,9 +546,13 @@ if ($action === 'apply_account_geo') {
     if (!isset($ccToId[$cc])) { $unknown[] = $cc; continue; }
     // Ставку считаем на сервере из EPC, не доверяем значению из браузера.
     $bid = BuySuggest::bidFromEpc((float)($g['epc'] ?? 0), $maxBid);
+    if (!BuySuggest::inCpcRange($bid, $minCpc, $maxCpc)) {
+      $outOfRange[] = ['cc' => $cc, 'bid' => $bid];
+      continue;
+    }
     $groups[(string)$bid][] = $ccToId[$cc];
   }
-  if (!$groups) bc_out(['success'=>false,'error'=>'ни одного гео с kadam_id','unknown'=>$unknown],400);
+  if (!$groups) bc_out(['success'=>false,'error'=>'ни одного гео в коридоре CPC','unknown'=>$unknown,'out_of_range'=>$outOfRange],400);
   $newBids = [];
   foreach ($groups as $bidVal => $kids)
     $newBids[] = ['bid'=>(float)$bidVal,'leadCost'=>$lead,'countries'=>array_values(array_unique($kids))];
@@ -561,10 +568,12 @@ if ($action === 'apply_account_geo') {
   $res = bc_full_update($tok, $targetCid, $camp, $newBids);
   bc_audit($db, 'apply_account_geo', $targetDid, $targetCid, implode(',', array_keys($ccs)),
     ['bids'=>$camp['bids'] ?? []],
-    ['bids'=>$newBids,'backup'=>$bak,'settings'=>$settings,'settings_ok'=>$settingsOk],
+    ['bids'=>$newBids,'backup'=>$bak,'settings'=>$settings,'settings_ok'=>$settingsOk,
+     'cpc_range'=>[$minCpc,$maxCpc],'out_of_range'=>$outOfRange],
     $res['ok'], $res['msg'] ?? null);
   bc_out(['success'=>$res['ok'], 'domain'=>(string)$t['domain'], 'campaign_id'=>$targetCid,
-          'geos'=>count($newBids), 'unknown'=>$unknown, 'settings_ok'=>$settingsOk,
+          'geos'=>count($newBids), 'unknown'=>$unknown, 'out_of_range'=>$outOfRange,
+          'cpc_range'=>[$minCpc, $maxCpc], 'settings_ok'=>$settingsOk,
           'backup'=>$bak, 'status'=>$res['status']??null,
           'error'=>$res['ok']?null:($res['msg']??null)], $res['ok']?200:422);
 }

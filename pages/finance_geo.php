@@ -331,6 +331,10 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
       <button id="gcAccountBtn" class="btn btn-sm btn-outline-dark" onclick="geoToggleAccount()">🌐 Весь аккаунт</button>
       <label class="small text-secondary align-self-center mb-0">EPM &gt;</label>
       <input id="gcMinEpm" class="form-control form-control-sm" style="width:85px" value="0" title="только строки с EPM больше порога; 0 = без фильтра" onchange="geoRefresh(1)">
+      <label class="small text-secondary align-self-center mb-0">CPC &gt;</label>
+      <input id="gcMinCpc" class="form-control form-control-sm" style="width:95px" value="0.0001" title="нижняя граница CPC при применении">
+      <label class="small text-secondary align-self-center mb-0">CPC &lt;</label>
+      <input id="gcMaxCpc" class="form-control form-control-sm" style="width:95px" value="0.0002" title="верхняя граница CPC при применении">
       <span id="gcMode" class="small text-secondary align-self-center"></span>
       <button class="btn btn-sm btn-outline-info geo-domain-only" onclick="geoApplySettings()">💾 Алгоритм</button>
       <button class="btn btn-sm btn-warning geo-domain-only" onclick="geoTest('on')">🧪 Тест</button>
@@ -688,7 +692,9 @@ async function accApply() {
   };
   try {
     const r = await geoPost('apply_account_geo', extra);
-    geoMsg(r.success ? ('РК ' + r.campaign_id + ': ' + r.geos + ' гео; backup=' + r.backup + '; status=' + r.status + '; алгоритм=' + r.settings_ok) : r.error, r.success);
+    geoMsg(r.success
+      ? ('РК ' + r.campaign_id + ': ' + r.geos + ' гео в CPC [' + r.cpc_range[0] + '..' + r.cpc_range[1] + ']; вне коридора ' + (r.out_of_range || []).length + '; backup=' + r.backup + '; status=' + r.status)
+      : (r.error + ((r.out_of_range || []).length ? '; вне коридора ' + r.out_of_range.length : '')), r.success);
     if (r.success) geoRefresh(0);
   } catch (e) { geoMsg(e.message, false); }
 }
