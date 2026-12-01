@@ -29,18 +29,17 @@ if (!in_array($type, $allowed, true) || !preg_match('/^[A-Za-z0-9_-]{1,128}$/', 
   exit;
 }
 
-$st = $conn->prepare('INSERT INTO landing_events (click_ref, site_ref, uiq, event_type, seconds, views)
-                      VALUES (?, ?, ?, ?, ?, ?)');
-$st->bind_param('ssssii', $click, $site, $uiq, $type, $seconds, $views);
-$ok = $st->execute();
-$st->close();
-
-// JS факта: страница действительно выполнила наш скрипт c click_id из рекламного URL.
-if ($ok && $type === 'js_ready') {
+// Всё пишется в строку клика по click_id — отдельные таблицы метрик не ведутся.
+$ok = false;
+if ($type === 'js_ready') {
   $u = $conn->prepare("UPDATE clicks SET js=1 WHERE c2=? AND js=0 AND campaign_id<>'1'");
-  $u->bind_param('s', $click);
-  $u->execute();
-  $u->close();
+  $u->bind_param('s', $click); $ok = $u->execute(); $u->close();
+} elseif ($type === 'page_view') {
+  $u = $conn->prepare("UPDATE clicks SET page_views=page_views+1, land_views=GREATEST(land_views,?) WHERE c2=? AND campaign_id<>'1'");
+  $u->bind_param('is', $views, $click); $ok = $u->execute(); $u->close();
+} else {
+  $u = $conn->prepare("UPDATE clicks SET watch10=1, watch_sec=GREATEST(watch_sec,?) WHERE c2=? AND campaign_id<>'1'");
+  $u->bind_param('is', $seconds, $click); $ok = $u->execute(); $u->close();
 }
 
-echo json_encode(['result' => $ok ? 'ok' : 'err', 'event_type' => $type, 'js_marked' => $type === 'js_ready']);
+echo json_encode(['result' => $ok ? 'ok' : 'err', 'event_type' => $type, 'click_id' => $click]);

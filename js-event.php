@@ -29,14 +29,15 @@ $dbn = (string)$d['db_name'];
 if (!preg_match('/^[A-Za-z0-9_]+$/', $dbn)) { echo '{"ok":false,"error":"bad db"}'; exit; }
 
 try {
-  $st = $db->prepare("INSERT INTO `$dbn`.landing_events (click_ref,site_ref,uiq,event_type,seconds,views)
-                      VALUES (?,?,?,?,?,?)");
-  $st->bind_param('ssssii', $click, $site, $uiq, $type, $seconds, $views);
-  $st->execute();
   if ($type === 'js_ready') {
     $u = $db->prepare("UPDATE `$dbn`.clicks SET js=1 WHERE c2=? AND js=0");
-    $u->bind_param('s', $click);
-    $u->execute();
+    $u->bind_param('s', $click); $u->execute(); $u->close();
+  } elseif ($type === 'page_view') {
+    $u = $db->prepare("UPDATE `$dbn`.clicks SET page_views=page_views+1, land_views=GREATEST(land_views,?) WHERE c2=?");
+    $u->bind_param('is', $views, $click); $u->execute(); $u->close();
+  } else {
+    $u = $db->prepare("UPDATE `$dbn`.clicks SET watch10=1, watch_sec=GREATEST(watch_sec,?) WHERE c2=?");
+    $u->bind_param('is', $seconds, $click); $u->execute(); $u->close();
   }
   echo '{"ok":true}';
 } catch (Throwable $e) {

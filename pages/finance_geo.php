@@ -194,24 +194,6 @@ if ($clone !== '' && preg_match('/^[A-Za-z0-9_]+$/', $clone)) {
   }
 }
 
-// События входной страницы: JS-ready, 10s+ видео, просмотры на пользователя.
-$landBySite = []; $landWatch = 0; $landUsers = 0; $landViews = 0;
-if ($clone !== '' && preg_match('/^[A-Za-z0-9_]+$/', $clone)) {
-  try {
-    $q = $db->query("SELECT site_ref, SUM(event_type='video_watch10') w10,
-                            COUNT(DISTINCT uiq) users,
-                            SUM(CASE WHEN event_type='page_view' THEN views ELSE 0 END) views
-                       FROM `$clone`.landing_events WHERE ts >= UTC_DATE() GROUP BY site_ref");
-    if ($q) while ($x = $q->fetch_assoc()) {
-      $landBySite[(string)$x['site_ref']] = [
-        'w10' => (int)$x['w10'], 'users' => (int)$x['users'], 'views' => (int)$x['views'],
-      ];
-      $landWatch += (int)$x['w10']; $landUsers += (int)$x['users']; $landViews += (int)$x['views'];
-    }
-  } catch (Throwable $e) { /* таблицы нет — метрики н/д */ }
-}
-$viewsPerUser = $landUsers > 0 ? $landViews / $landUsers : null;
-
 // Глубина: VibeMetrics считает её по домену, связи паблишер↔сессия нет.
 $vmDepth = null;
 $q = $db->query("SELECT meta_json FROM crm_finance_ticks WHERE domain_id=" . (int)$domainId
