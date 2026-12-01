@@ -47,4 +47,8 @@ try {
   BuyDataSnapshot::resolveCampaignScope(57, 0, $registry);
   t(false, 'reject ambiguous domain with multiple campaigns');
 } catch (InvalidArgumentException $e) {}
+$window7 = BuyDataSnapshot::windowForDays(7, 'UTC+03:00', new DateTimeImmutable('2026-12-01T12:30:00+03:00'));
+t(($window7['from'] ?? '') === '2026-11-25', 'seven day window starts at expected local date');
+t(($window7['to_exclusive'] ?? '') === '2026-12-02', 'seven day window is half open');
+t(BuyDataSnapshot::providerInclusiveEnd($window7) === '2026-12-01', 'inclusive API adapter end');
 echo "PASS BuyDataSnapshot\n";

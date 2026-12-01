@@ -116,11 +116,38 @@ final class BuyDataSnapshot
     return $parsed !== false && $parsed->format('Y-m-d') === $date;
   }
 
+  public static function windowForDays(int $days, string $timezone = 'UTC+03:00', ?DateTimeImmutable $asOf = null): array
+  {
+    if ($days < 1 || $days > 32 || !self::validTimezone($timezone)) {
+      throw new InvalidArgumentException('days must be 1..32 and timezone must be explicit');
+    }
+    $zone = self::timezoneObject($timezone);
+    $now = ($asOf ?? new DateTimeImmutable('now', $zone))->setTimezone($zone);
+    $today = $now->setTime(0, 0, 0);
+    $from = $today->sub(new DateInterval('P' . ($days - 1) . 'D'));
+    $to = $today->add(new DateInterval('P1D'));
+    return ['from'=>$from->format('Y-m-d'), 'to_exclusive'=>$to->format('Y-m-d'), 'timezone'=>$timezone];
+  }
+
+  /** Convert internal half-open date range to APIs that require inclusive dateTo. */
+  public static function providerInclusiveEnd(array $window): string
+  {
+    $to = trim((string)($window['to_exclusive'] ?? ''));
+    if (!self::validDate($to)) throw new InvalidArgumentException('invalid to_exclusive date');
+    return (new DateTimeImmutable($to . ' 00:00:00', new DateTimeZone('UTC')))
+      ->sub(new DateInterval('P1D'))->format('Y-m-d');
+  }
+
+  private static function timezoneObject(string $timezone): DateTimeZone
+  {
+    $candidate = preg_replace('/^UTC(?=[+-])/', '', $timezone);
+    return new DateTimeZone((string)$candidate);
+  }
+
   private static function validTimezone(string $timezone): bool
   {
     if ($timezone === '') return false;
-    $candidate = preg_replace('/^UTC(?=[+-])/', '', $timezone);
-    try { new DateTimeZone((string)$candidate); return true; }
+    try { self::timezoneObject($timezone); return true; }
     catch (Throwable $e) { return false; }
   }
 
