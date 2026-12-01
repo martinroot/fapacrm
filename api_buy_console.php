@@ -166,12 +166,13 @@ function bc_set_bids(string $token, int $cid, array $bids): array {
 $db = db_connect();
 $action = req_str('action', 'status');
 $did = req_int('domain_id', 0);
-// list/log работают без domain_id — не требуем здесь конкретный домен.
+// list/log работают без domain_id; test/algorithm не требуют чтения Kadam.
 if (!in_array($action, ['list', 'log'], true)) {
   $domain = bc_domain($db, $did);
   $cid = $domain['cid'];
-  $token = bc_token($db, $cid);
-  $camp = bc_campaign($token, $cid);
+  $noKadamRead = in_array($action, ['test_on', 'test_off', 'save_algorithm'], true);
+  $token = bc_token($db, $cid, !$noKadamRead);
+  if (!$noKadamRead) $camp = bc_campaign($token, $cid);
 }
 
 if ($action === 'status') {
