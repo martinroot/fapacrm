@@ -7,6 +7,21 @@ if (session_status() !== PHP_SESSION_ACTIVE) session_start();
 
 $page = req_str('page', 'dashboard');
 
+// Старый URL закупа — редирект до любого HTML-вывода (иначе header() не сработает).
+if ($page === 'buy_console') {
+  $cid = req_int('campaign_id', 0);
+  $did = req_int('domain_id', 0);
+  if ($cid > 0 && $did <= 0) {
+    $dbc = db_connect();
+    $q = db_all($dbc, 'SELECT domain_id FROM crm_buy_campaigns WHERE campaign_id=' . $cid . ' LIMIT 1');
+    if ($q) $did = (int)$q[0]['domain_id'];
+  }
+  $target = 'menu.php?page=finance' . ($did > 0 ? '&domain_id=' . $did : '') . '#buy';
+  header('Location: ' . $target, true, 302);
+  echo '<a href="' . h($target) . '">Продолжить в Финансах</a>';
+  exit;
+}
+
 $pages = [
   'dashboard'       => __DIR__ . '/pages/dashboard.php',
   'site_deploy'     => __DIR__ . '/pages/site_deploy.php',

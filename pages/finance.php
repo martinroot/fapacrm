@@ -1203,7 +1203,7 @@ async function buyAct(action, cid, did) {
   if (!confirm(action + ' для РК ' + cid + '?')) return;
   const fd = new FormData();
   fd.set('action', action); fd.set('campaign_id', String(cid)); fd.set('domain_id', String(did));
-  fd.set('csrf', BUY_CSRF);
+  fd.set('_csrf', BUY_CSRF);
   if (action === 'test_on') fd.set('hours', '24');
   const r = await fetch(BUY_API, {method:'POST', body:fd}).then(x => x.json());
   if (!r.success) alert(r.error || 'ошибка действия');
