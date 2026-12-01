@@ -53,7 +53,7 @@ CRM:
 
 На доменах:
 - `db_<domain>.clicks` — сырые клики: `click_id` (c2/c2 из макроса), `c1` (site_id паблишера), `country`/`c3`, `cost`/`c4`, `js`, `revenue`;
-- kolонки обогащения в `clicks` (миграция `migrations/013_clicks_engagement.sql`): `js`, `page_views`, `land_views`, `watch10`, `watch_sec`. Все поведенческие метрики пишутся прямо в строку клика по `click_id`; отдельная таблица событий источником не является.
+- колонки обогащения в `clicks` (миграция `migrations/013_clicks_engagement.sql`): `js`, `page_views`, `land_views`, `watch10`, `watch_sec`. Все поведенческие метрики пишутся прямо в строку клика по `click_id`; отдельная таблица событий источником не является.
 
 Источники:
 - Kadam v1: `/campaigns`, `/campaigns/{id}`, `/stats/extended` (`pathIds:[130]` — страны), `/stats/sites` — паблишеры, `/campaigns/{id}/update`, `/campaigns/activate|pause`;
@@ -125,7 +125,7 @@ CRM:
 - JS-сниппет (`site-tools/js-detect.js`) читает `c1/c2` из URL, а при их отсутствии — из cookies, и шлёт события:
   - локально: `/js-event.php` на домене (например `https://velvetflux.click/js-event.php`);
   - централизованно для доменов без локального сайта: `https://pornfluxx.ru/js-event.php` (файл `js-event.php`, `domain_id` в теле).
-- Оба приёмника обновляют **только** `clicks` по `c2 = click_id`: `js_ready → js=1`, `page_view → page_views++, land_views=max`, `video_watch10 → watch10=1, watch_sec=max`. В `landing_events` ничего не пишется, старые строки там archived.
+- Оба приёмника обновляют **только** `clicks` по `c2 = click_id`: `js_ready → js=1`, `page_view → page_views++, land_views=max`, `video_watch10 → watch10=1, watch_sec=max`. В `landing_events` ничего не пишется, старые строки остаются как архив и в расчётах не участвуют.
 - Блок кода лежит в `ad_blocks` как `JS_detect`, маппинг `ad_block_pages(page_key='all')` обязателен.
 
 ---
