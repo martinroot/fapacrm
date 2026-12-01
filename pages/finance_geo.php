@@ -688,6 +688,8 @@ async function accApply() {
     top_countries_limit: document.getElementById('gcTopN').value,
     coef_cpc: document.getElementById('gcCoefCpc').value,
     coef_epm: document.getElementById('gcCoefEpm').value,
+    min_cpc: document.getElementById('gcMinCpc').value,
+    max_cpc: document.getElementById('gcMaxCpc').value,
     max_ads_per_user: document.getElementById('gcMaxAds').value,
   };
   try {
