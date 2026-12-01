@@ -24,6 +24,14 @@ while ($q && ($x = $q->fetch_assoc())) $targets[] = $x;
         <option value="<?= (int)$t['campaign_id'] ?>"><?= $mh($t['domain']) ?> · <?= (int)$t['campaign_id'] ?></option>
       <?php endforeach; ?>
     </select>
+    <input id="mbBulkCpc" type="number" step="0.0001" min="0" class="form-control form-control-sm" style="width:110px" value="0.0001" title="ставка для всех стран">
+    <button class="btn btn-sm btn-outline-secondary" onclick="mbFillAll()" title="Только заполняет поле CPC, ничего не сохраняет">Заполнить всех</button>
+    <select id="mbSort" class="form-select form-select-sm" style="width:135px" onchange="mbRender()">
+      <option value="impressions">по показам</option>
+      <option value="clicks">по кликам</option>
+      <option value="money">по доходу</option>
+      <option value="epm">по EPM</option>
+    </select>
     <button class="btn btn-sm btn-outline-primary" onclick="mbLoad(1)">⟳ Загрузить гео</button>
     <button class="btn btn-sm btn-primary" onclick="mbApply()" title="CPC = 0.0000 — строка пропускается">✅ Применить и на модерацию</button>
     <span class="small text-secondary" id="mbMeta"></span>
@@ -48,7 +56,7 @@ while ($q && ($x = $q->fetch_assoc())) $targets[] = $x;
 </div>
 <script>
 const MB_API = 'api_buy_console.php';
-let MB_CSRF = '';
+let MB_CSRF = '', MB_ROWS = [], MB_CPC = {};
 const mbEsc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function mbFetch(url, opts) {
   const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 30000);
@@ -67,18 +75,34 @@ async function mbLoad(fresh) {
     const r = await mbFetch(MB_API + '?action=account_geo&days=' + days + '&fresh=' + (fresh ? 1 : 0));
     if (!r.success) throw new Error(r.error || 'account_geo');
     MB_CSRF = r.csrf || MB_CSRF;
-    document.getElementById('mbBody').innerHTML = (r.countries || []).map(x =>
-      '<tr><td><b>' + mbEsc(x.cc) + '</b></td><td class="text-end">' + Number(x.days).toFixed(0) +
-      '</td><td class="text-end">' + Number(x.clicks).toFixed(0) +
-      '</td><td class="text-end">' + Number(x.impressions).toFixed(0) +
-      '</td><td class="text-end">$' + Number(x.money).toFixed(4) +
-      '</td><td class="text-end">' + (x.epm === null ? 'н/д' : '$' + Number(x.epm).toFixed(4)) +
-      '</td><td class="text-end">$' + Number(x.epc).toFixed(6) +
-      '</td><td class="text-end"><input type="number" step="0.0001" min="0" class="form-control form-control-sm mb-cpc" style="width:115px" data-cc="' + mbEsc(x.cc) + '" value="0.0000"></td></tr>').join('') ||
-      '<tr><td colspan="8" class="text-center text-secondary">нет стран с доходом</td></tr>';
-    document.getElementById('mbMeta').textContent = r.from + '…' + r.to + ' · стран ' + (r.countries || []).length;
+    MB_ROWS = r.countries || [];
+    MB_CPC = {};
+    mbRender();
+    document.getElementById('mbMeta').textContent = r.from + '…' + r.to + ' · стран ' + MB_ROWS.length;
   } catch (e) { mbMsg('Ошибка загрузки: ' + e.message, false); }
 }
+function mbRender() {
+  const mode = document.getElementById('mbSort').value;
+  const key = v => mode === 'epm' ? (v.epm === null ? -1 : Number(v.epm))
+    : mode === 'money' ? Number(v.money) : mode === 'clicks' ? Number(v.clicks) : Number(v.impressions);
+  const rows = [...MB_ROWS].sort((a, b) => key(b) - key(a));
+  document.getElementById('mbBody').innerHTML = rows.map(x =>
+    '<tr><td><b>' + mbEsc(x.cc) + '</b></td><td class="text-end">' + Number(x.days).toFixed(0) +
+    '</td><td class="text-end">' + Number(x.clicks).toFixed(0) +
+    '</td><td class="text-end">' + Number(x.impressions).toFixed(0) +
+    '</td><td class="text-end">$' + Number(x.money).toFixed(4) +
+    '</td><td class="text-end">' + (x.epm === null ? 'н/д' : '$' + Number(x.epm).toFixed(4)) +
+    '</td><td class="text-end">$' + Number(x.epc).toFixed(6) +
+    '</td><td class="text-end"><input type="number" step="0.0001" min="0" class="form-control form-control-sm mb-cpc" style="width:115px" data-cc="' + mbEsc(x.cc) + '" value="' + mbEsc(MB_CPC[x.cc] || '0.0000') + '" oninput="MB_CPC[this.dataset.cc]=this.value"></td></tr>').join('') ||
+    '<tr><td colspan="8" class="text-center text-secondary">нет стран с доходом</td></tr>';
+}
+function mbFillAll() {
+  const v = document.getElementById('mbBulkCpc').value;
+  MB_ROWS.forEach(x => { MB_CPC[x.cc] = v; });
+  document.querySelectorAll('.mb-cpc').forEach(el => { el.value = v; });
+  mbMsg('CPC ' + v + ' выставлен во всех строках. Сохранения нет — нажми «Применить».', true);
+}
+
 async function mbApply() {
   const geos = [...document.querySelectorAll('.mb-cpc')]
     .map(el => ({cc: el.dataset.cc, cpc: Number(el.value || 0)}))
@@ -93,7 +117,7 @@ async function mbApply() {
   try {
     const r = await mbFetch(MB_API, {method:'POST', body:fd});
     mbMsg(r.success
-      ? ('РК ' + r.campaign_id + ': применено ' + r.geos + ' стран; пропусkeno(0) ' + r.skipped.length + '; backup=' + r.backup + '; status=' + r.status)
+      ? ('РК ' + r.campaign_id + ': применено ' + r.geos + ' стран; пропущено(0) ' + r.skipped.length + '; backup=' + r.backup + '; status=' + r.status)
       : (r.error || 'ошибка'), r.success);
   } catch (e) { mbMsg(e.message, false); }
 }
