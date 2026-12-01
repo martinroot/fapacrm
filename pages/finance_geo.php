@@ -281,10 +281,20 @@ foreach ($rows as $r) {
   $kTotalSpend += $r['k_spend']; $kTotalClicks += $r['k_clicks']; $kTotalViews += $r['k_views'];
   $ourTotalVisitors += $r['our_visitors']; $ourTotalJs += $r['our_js']; $ourTotalCost += $r['our_cost'];
 }
-uasort($rows, static function ($a, $b) {
-  $c = ($b['k_clicks'] ?? 0) <=> ($a['k_clicks'] ?? 0);
+$sortBy = req_str('sort', 'views');
+$sortKeys = [
+  'views' => static fn($r) => (float)($r['k_views'] ?? 0),
+  'clicks' => static fn($r) => (float)($r['k_clicks'] ?? 0),
+  'spend' => static fn($r) => (float)($r['k_spend'] ?? 0),
+  'visitors' => static fn($r) => (int)($r['our_visitors'] ?? 0),
+  'js' => static fn($r) => (int)($r['our_js'] ?? 0),
+];
+if (!isset($sortKeys[$sortBy])) $sortBy = 'views';
+$sortKey = $sortKeys[$sortBy];
+uasort($rows, static function ($a, $b) use ($sortKey) {
+  $c = $sortKey($b) <=> $sortKey($a);
   if ($c !== 0) return $c;
-  return ($b['our_js'] ?? 0) <=> ($a['our_js'] ?? 0);
+  return ($b['k_clicks'] ?? 0) <=> ($a['k_clicks'] ?? 0);
 });
 
 function fg_badge(string $text, string $cls = 'secondary'): string {
@@ -310,6 +320,14 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
           <option value="7" selected>7 дней</option><option value="14">2 недели</option><option value="30">30 дней</option>
         </select>
       </div>
+    </div>
+    <div class="mt-1 small d-flex align-items-center gap-2">
+      <label class="mb-0">Сортировка:</label>
+      <select class="form-select form-select-sm" style="width:160px" onchange="location.href='menu.php?page=finance_geo&domain_id=<?= (int)$domainId ?>&sort='+this.value">
+        <?php foreach (['views'=>'по показам','clicks'=>'по кликам Kadam','spend'=>'по расходу','visitors'=>'по посетителям','js'=>'по JS'] as $sk=>$sl): ?>
+          <option value="<?= $sk ?>" <?= $sk === $sortBy ? 'selected' : '' ?>><?= $sl ?></option>
+        <?php endforeach; ?>
+      </select>
     </div>
     <div class="mt-2 d-flex flex-wrap gap-1">
       <button class="btn btn-sm btn-outline-primary" onclick="geoRefresh(1)">⟳ Kadam + MyBid</button>
@@ -378,7 +396,7 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
 <table class="table table-sm table-striped table-hover align-middle">
 <thead class="table-light">
 <tr>
-  <th>Страна</th><th title="ставка Kadam — можно скорректировать">Ставка Kadam</th><th>Расчёт CPC</th><th>Реклам/юзер</th><th>✓</th>
+  <th>Страна</th><th title="ставка Kadam — можно скорректировать">Ставка Kadam</th><th>Расчёт CPC</th><th>Реклам/юзер</th>
   <th title="уникальный click_id">Уник. посетители</th><th title="уникальный click_id с js=1">JS с click_id</th><th>Показы</th><th>Клики Kadam</th>
   <th>Расход Kadam</th><th>ROI Kadam</th><th>Наш расход</th><th>Доход по стране</th>
   <th title="спенд / клики Kadam">CPC $</th>
@@ -391,7 +409,7 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
 </thead>
 <tbody>
 <?php if (!$rows): ?>
-  <tr><td colspan="19" class="text-center text-secondary">Нет данных за <?= fg_h($day) ?> — проверь статус РК и API Kadam.</td></tr>
+  <tr><td colspan="18" class="text-center text-secondary">Нет данных за <?= fg_h($day) ?> — проверь статус РК и API Kadam.</td></tr>
 <?php endif; ?>
 <?php $sumRev = 0.0; $sumMonImpr = 0.0; foreach ($rows as $cc => $r):
   $bid = null;
@@ -423,7 +441,6 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
     <?php else: ?><span class="text-secondary">—</span><?php endif; ?></td>
   <td data-suggest class="text-secondary">—</td>
   <td data-ads-user class="text-secondary">—</td>
-  <td><input type="checkbox" class="geo-pick" checked data-kid="<?= (int)$r['kid'] ?>"></td>
   <td title="сырых кликов: <?= (int)$r['our_clicks'] ?>"><?= (int)$r['our_visitors'] ?></td>
   <td><?= (int)$r['our_js'] ?></td>
   <td><?= fg_num($r['k_views'], 0) ?></td>
@@ -442,7 +459,7 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
 <?php endforeach; ?>
 </tbody>
 <tfoot class="table-light">
-<tr><th>ИТОГО</th><th></th><th></th><th></th><th></th><th><?= (int)$ourTotalVisitors ?></th><th><?= (int)$ourTotalJs ?></th><th><?= fg_num($kTotalViews, 0) ?></th><th><?= fg_num($kTotalClicks, 0) ?></th>
+<tr><th>ИТОГО</th><th></th><th></th><th></th><th><?= (int)$ourTotalVisitors ?></th><th><?= (int)$ourTotalJs ?></th><th><?= fg_num($kTotalViews, 0) ?></th><th><?= fg_num($kTotalClicks, 0) ?></th>
 <th>$<?= fg_num($kTotalSpend, 4) ?></th><th></th><th>$<?= fg_num($ourTotalCost, 4) ?></th>
 <th>$<?= fg_num($domainRev, 4) ?> <span class="text-secondary small">весь домен, без geo</span></th>
 <th>$<?= fg_num($kTotalClicks > 0 ? $kTotalSpend / $kTotalClicks : 0, 6) ?></th>
