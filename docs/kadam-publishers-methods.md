@@ -36,7 +36,7 @@ rolling **90 дней**, `clicks > 200` (строго), `SUM(cpc) > 0`, `ROI < 0
 ## Процедура (порядок обязателен)
 
 1. Writer-задача поднимается **только по явной команде оператора**, одна копия с локом; штатные cron.d без проверки не трогать. Legacy `auto/module19.php`, `module23.php` не пишут (старый API мёртв).
-2. Агрегируй `clicks.c1` (это `macrosId`, `c2 = click_id`) по campaign_id за 90 дней в MSK (`SET SESSION time_zone='+03:00'`); для CRM — `fapacrm.crm_buy_campaigns`.
+2. Для FapaCRM паблишер привязан к `clicks.c1 = macrosId`; канонический ID клика — `clicks.click_id` (raw query `c2` хранится отдельно). Для 90-дневного правила группируй по `campaign_id` и macrosId в MSK (`SET SESSION time_zone='+03:00'`); для CRM — `fapacrm.crm_buy_campaigns`.
 3. Для каждого кандидата `POST /stats/sites` (`view=all`, точный `searchQuery`) → требуй `macrosId === token1`.
 4. `POST /stats/sites/block` батчами ≤500 zones.
 5. Readback: `POST /stats/sites` (`view=blacklist`) → `isInBlackList=true`. Только после этого upsert `push.black_list_ts` (`pub_name=macrosId`, `source_id`, tracker `camp_id`, `status_api=1`) — Source: badge BL в `page/all_pubs.php`.
@@ -61,6 +61,14 @@ php kadam-publishers-v1.php --unblock --camp=1290 --kadam=955610 --zones=ID,ID -
 Токен: env `KADAM_BEARER` → `--token-file=PATH` → локальная CRM `fapacrm.crm_cron_jobs` (`connector='kadam_cost'`). БД: env/флаги `--db-host --db-user --db-pass --db-name` (для текущего контура — localhost/fapacrm; значения берутся из защищённого конфига). Лок: `/var/lock/kadam-publisher-blacklist-v1.lock`. Лог: `--log=/path`.
 
 Без `--apply` все режимы только читают/печатают `DRY`. `--block` требует mapping `campaings.source_campaing_id == Kadam ID`; UI-отметка пишется только после API readback.
+
+## Метрики паблишеров в FapaCRM
+
+- `macrosId` Kadam сопоставляется только с `clicks.c1`; canonical tracker key — `clicks.click_id`, не raw `c2`.
+- Наши метрики считаются из одной таблицы `db_<domain>.clicks`, сгруппированной и дедуплицированной по `(c1, click_id)`: уник. посетители = distinct valid ID; уник. JS = subset `js=1`; JS% = уник. JS / уник. посетители; 10s+ = уникальные ID с `watch10=1`; Views/user = `SUM(page_views) / уник. посетители`.
+- Kadam clicks, impressions, spend, ROI, CPM и BL остаются значениями `/stats/sites`, не подменяются локальными счётчиками.
+- `cost`/`revenue` повторных строк одного click_id не суммируются повторно. Паблишерский доход показывается только при прямом значении `clicks.revenue`; иначе `н/д`, без распределения дохода домена. VibeMetrics depth — доменная, не macrosId-атрибуция.
+- JS endpoints обновляют запись по `click_id + c1`; несовпавший macrosId/неизвестный click_id не принимаются. События в `landing_events` не являются источником отчётных цифр.
 
 ## Ловушки
 

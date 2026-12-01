@@ -29,15 +29,19 @@ $dbn = (string)$d['db_name'];
 if (!preg_match('/^[A-Za-z0-9_]+$/', $dbn)) { echo '{"ok":false,"error":"bad db"}'; exit; }
 
 try {
+  $check = $db->prepare("SELECT 1 FROM `$dbn`.clicks WHERE click_id=? AND c1=? AND campaign_id<>'1' LIMIT 1");
+  $check->bind_param('ss', $click, $site); $check->execute(); $check->store_result();
+  $found = $check->num_rows > 0; $check->close();
+  if (!$found) { http_response_code(404); echo '{"ok":false,"error":"click_id_not_found"}'; exit; }
   if ($type === 'js_ready') {
-    $u = $db->prepare("UPDATE `$dbn`.clicks SET js=1 WHERE c2=? AND js=0");
-    $u->bind_param('s', $click); $u->execute(); $u->close();
+    $u = $db->prepare("UPDATE `$dbn`.clicks SET js=1 WHERE click_id=? AND c1=? AND campaign_id<>'1'");
+    $u->bind_param('ss', $click, $site); $u->execute(); $u->close();
   } elseif ($type === 'page_view') {
-    $u = $db->prepare("UPDATE `$dbn`.clicks SET page_views=page_views+1, land_views=GREATEST(land_views,?) WHERE c2=?");
-    $u->bind_param('is', $views, $click); $u->execute(); $u->close();
+    $u = $db->prepare("UPDATE `$dbn`.clicks SET page_views=page_views+1, land_views=GREATEST(land_views,?) WHERE click_id=? AND c1=? AND campaign_id<>'1'");
+    $u->bind_param('iss', $views, $click, $site); $u->execute(); $u->close();
   } else {
-    $u = $db->prepare("UPDATE `$dbn`.clicks SET watch10=1, watch_sec=GREATEST(watch_sec,?) WHERE c2=?");
-    $u->bind_param('is', $seconds, $click); $u->execute(); $u->close();
+    $u = $db->prepare("UPDATE `$dbn`.clicks SET watch10=1, watch_sec=GREATEST(watch_sec,?) WHERE click_id=? AND c1=? AND campaign_id<>'1'");
+    $u->bind_param('iss', $seconds, $click, $site); $u->execute(); $u->close();
   }
   echo '{"ok":true}';
 } catch (Throwable $e) {

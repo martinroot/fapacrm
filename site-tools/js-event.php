@@ -29,17 +29,27 @@ if (!in_array($type, $allowed, true) || !preg_match('/^[A-Za-z0-9_-]{1,128}$/', 
   exit;
 }
 
-// Всё пишется в строку клика по click_id — отдельные таблицы метрик не ведутся.
+// click_id — канонический идентификатор; c1 проверяет, что JS-сайт совпал с macrosId.
+$check = $conn->prepare("SELECT 1 FROM clicks WHERE click_id=? AND c1=? AND campaign_id<>'1' LIMIT 1");
+$check->bind_param('ss', $click, $site); $check->execute(); $check->store_result();
+$found = $check->num_rows > 0; $check->close();
+if (!$found) {
+  http_response_code(404);
+  echo json_encode(['result' => 'err', 'error' => 'click_id_not_found']);
+  exit;
+}
+
+// Все поведенческие показатели хранятся непосредственно в clicks.
 $ok = false;
 if ($type === 'js_ready') {
-  $u = $conn->prepare("UPDATE clicks SET js=1 WHERE c2=? AND js=0 AND campaign_id<>'1'");
-  $u->bind_param('s', $click); $ok = $u->execute(); $u->close();
+  $u = $conn->prepare("UPDATE clicks SET js=1 WHERE click_id=? AND c1=? AND campaign_id<>'1'");
+  $u->bind_param('ss', $click, $site); $ok = $u->execute(); $u->close();
 } elseif ($type === 'page_view') {
-  $u = $conn->prepare("UPDATE clicks SET page_views=page_views+1, land_views=GREATEST(land_views,?) WHERE c2=? AND campaign_id<>'1'");
-  $u->bind_param('is', $views, $click); $ok = $u->execute(); $u->close();
+  $u = $conn->prepare("UPDATE clicks SET page_views=page_views+1, land_views=GREATEST(land_views,?) WHERE click_id=? AND c1=? AND campaign_id<>'1'");
+  $u->bind_param('iss', $views, $click, $site); $ok = $u->execute(); $u->close();
 } else {
-  $u = $conn->prepare("UPDATE clicks SET watch10=1, watch_sec=GREATEST(watch_sec,?) WHERE c2=? AND campaign_id<>'1'");
-  $u->bind_param('is', $seconds, $click); $ok = $u->execute(); $u->close();
+  $u = $conn->prepare("UPDATE clicks SET watch10=1, watch_sec=GREATEST(watch_sec,?) WHERE click_id=? AND c1=? AND campaign_id<>'1'");
+  $u->bind_param('iss', $seconds, $click, $site); $ok = $u->execute(); $u->close();
 }
 
 echo json_encode(['result' => $ok ? 'ok' : 'err', 'event_type' => $type, 'click_id' => $click]);
