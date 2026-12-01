@@ -349,6 +349,17 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
   </div>
   <div class="table-responsive p-2">
     <table class="table table-sm table-striped mb-0">
+      <thead class="table-light"><tr>
+        <th>Дата</th><th class="text-end">Страны</th><th class="text-end">Клики</th>
+        <th class="text-end">Показы</th><th class="text-end">Доход $</th>
+        <th class="text-end">EPM $</th><th class="text-end">EPC $</th><th>Топ гео</th>
+      </tr></thead>
+      <tbody id="accDailyBody"><tr><td colspan="8" class="text-center text-secondary">загрузка…</td></tr></tbody>
+    </table>
+  </div>
+  <div class="small text-secondary px-2 pb-1"><b>Итоги по дням</b> — все гео выбранного периода собраны в одну строку на дату. Ниже — детализация по дате и гео для выбора и применения ставок.</div>
+  <div class="table-responsive p-2">
+    <table class="table table-sm table-striped mb-0">
       <thead class="table-light"><tr><th></th><th>Дата</th><th>Гео</th><th class="text-end">Клики</th><th class="text-end">Показы</th><th class="text-end">Доход $</th><th class="text-end">EPM $</th><th class="text-end">EPC $</th></tr></thead>
       <tbody id="accBody"><tr><td colspan="8" class="text-center text-secondary">загрузка…</td></tr></tbody>
     </table>
@@ -568,6 +579,16 @@ async function geoLoadAccount(fresh) {
   const days = document.getElementById('gcDays').value;
   const r = await geoFetch(GEO_API + '?action=account_geo&days=' + days + '&min_epm=' + encodeURIComponent(document.getElementById('gcMinEpm').value) + '&fresh=' + (fresh ? 1 : 0));
   if (!r.success) throw new Error(r.error || 'account_geo');
+  const daily = document.getElementById('accDailyBody');
+  daily.innerHTML = (r.daily || []).map(x =>
+    '<tr><td><b>' + geoEsc(x.date) + '</b></td><td class="text-end">' + Number(x.countries).toFixed(0) +
+    '</td><td class="text-end">' + Number(x.clicks).toFixed(0) +
+    '</td><td class="text-end">' + Number(x.impressions).toFixed(0) +
+    '</td><td class="text-end">$' + Number(x.money).toFixed(4) +
+    '</td><td class="text-end">$' + Number(x.epm).toFixed(4) +
+    '</td><td class="text-end">$' + Number(x.epc).toFixed(6) +
+    '</td><td class="small text-secondary">' + (x.top_geos || []).map(g => geoEsc(g.cc) + ' ' + Number(g.impressions).toFixed(0)).join(' · ') + '</td></tr>').join('') ||
+    '<tr><td colspan="8" class="text-center text-secondary">нет данных</td></tr>';
   const body = document.getElementById('accBody');
   body.innerHTML = (r.rows || []).map(x =>
     '<tr><td><input type="checkbox" class="acc-pick" checked data-cc="' + geoEsc(x.cc) +

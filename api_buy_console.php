@@ -357,6 +357,7 @@ if ($action === 'account_geo') {
   bc_out(['success' => true, 'from' => $from, 'to' => $to, 'days' => $days,
           'min_epm' => $minEpm,
           'campaigns' => count($ids), 'kadam' => $kadam, 'rows' => $rows,
+          'daily' => BuySuggest::dailyRows($rows),
           'totals' => $mb['totals'], 'truncated' => (bool)$mb['truncated'],
           'cached' => (bool)$mb['cached']]);
 }

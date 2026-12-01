@@ -7,6 +7,42 @@ final class BuySuggest
   public const MIN_BID = 0.0001;
 
 
+
+  /** Свернуть строки дата×гео в итоги по дням (для аккаунтного режима). */
+  public static function dailyRows(array $rows): array
+  {
+    $by = [];
+    foreach ($rows as $r) {
+      $date = (string)($r['date'] ?? '');
+      if ($date === '') continue;
+      if (!isset($by[$date])) $by[$date] = [
+        'date' => $date, 'clicks' => 0, 'impressions' => 0, 'money' => 0.0, 'geos' => [],
+      ];
+      $by[$date]['clicks'] += (int)($r['clicks'] ?? 0);
+      $by[$date]['impressions'] += (int)($r['impressions'] ?? 0);
+      $by[$date]['money'] += (float)($r['money'] ?? 0);
+      $by[$date]['geos'][] = [
+        'cc' => (string)($r['cc'] ?? ''),
+        'impressions' => (int)($r['impressions'] ?? 0),
+        'money' => (float)($r['money'] ?? 0),
+      ];
+    }
+    $out = [];
+    foreach ($by as $d) {
+      usort($d['geos'], static fn($a, $b) => ($b['impressions'] <=> $a['impressions']) ?: ($b['money'] <=> $a['money']));
+      $top = array_slice($d['geos'], 0, 8);
+      $out[] = [
+        'date' => $d['date'], 'clicks' => $d['clicks'], 'impressions' => $d['impressions'],
+        'money' => round($d['money'], 6), 'countries' => count($d['geos']),
+        'top_geos' => $top,
+        'epm' => $d['impressions'] > 0 ? round($d['money'] / $d['impressions'] * 1000, 6) : 0.0,
+        'epc' => $d['clicks'] > 0 ? round($d['money'] / $d['clicks'], 6) : 0.0,
+      ];
+    }
+    usort($out, static fn($a, $b) => strcmp($b['date'], $a['date']));
+    return $out;
+  }
+
   /** Аккаунтный geo-срез: убрать 0 показов, опционально EPM > порога, сортировка по показам. */
   public static function accountRows(array $rows, float $minEpm): array
   {

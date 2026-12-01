@@ -34,6 +34,21 @@ t(abs(BuySuggest::bidFromEpc(0.01) - 0.005) < 1e-9, 'bid = epc/2');
 t(BuySuggest::bidFromEpc(0.0001) === 0.0001, 'bid floor');
 t(BuySuggest::bidFromEpc(1.0) === 0.0215, 'bid cap');
 t(abs(BuySuggest::accountRows([['date'=>'x','cc'=>'US','money'=>1.0,'impressions'=>1000,'clicks'=>100,'epc'=>0.01]], 0)[0]['suggested_bid'] - 0.005) < 1e-9, 'row suggested bid');
+t(count(BuySuggest::dailyRows([
+  ['date'=>'2026-12-01','cc'=>'US','money'=>1.0,'impressions'=>1000,'clicks'=>10],
+  ['date'=>'2026-12-01','cc'=>'DE','money'=>0.5,'impressions'=>500,'clicks'=>5],
+  ['date'=>'2026-11-30','cc'=>'US','money'=>0.2,'impressions'=>200,'clicks'=>2],
+  ['date'=>'','cc'=>'XX','money'=>9,'impressions'=>9,'clicks'=>9],
+])) === 2, 'daily groups');
+$dr = BuySuggest::dailyRows([
+  ['date'=>'2026-12-01','cc'=>'US','money'=>1.0,'impressions'=>1000,'clicks'=>10],
+  ['date'=>'2026-12-01','cc'=>'DE','money'=>0.5,'impressions'=>500,'clicks'=>5],
+  ['date'=>'2026-11-30','cc'=>'US','money'=>0.2,'impressions'=>200,'clicks'=>2],
+]);
+t($dr[0]['date'] === '2026-12-01', 'daily sorted desc');
+t((int)$dr[0]['impressions'] === 1500 && abs($dr[0]['money'] - 1.5) < 1e-9, 'daily sums');
+t((int)$dr[0]['countries'] === 2, 'daily country count');
+t(abs($dr[0]['epm'] - 1.0) < 1e-9, 'daily epm');
 t(MyBidMcp::validPeriod(30) === true, 'period 30 ok');
 t(MyBidMcp::validPeriod(32) === true, 'period 32 ok');
 t(MyBidMcp::validPeriod(33) === false, 'period > 32 rejected');
