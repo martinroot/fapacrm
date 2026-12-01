@@ -53,7 +53,7 @@ CRM:
 
 На доменах:
 - `db_<domain>.clicks` — сырые клики: `click_id` (c2/c2 из макроса), `c1` (site_id паблишера), `country`/`c3`, `cost`/`c4`, `js`, `revenue`;
-- `db_<domain>.landing_events` — события `js_ready`, `page_view`, `video_watch10` с `click_ref`, `site_ref`, `uiq`, `seconds`, `views`.
+- kolонки обогащения в `clicks` (миграция `migrations/013_clicks_engagement.sql`): `js`, `page_views`, `land_views`, `watch10`, `watch_sec`. Все поведенческие метрики пишутся прямо в строку клика по `click_id`; отдельная таблица событий источником не является.
 
 Источники:
 - Kadam v1: `/campaigns`, `/campaigns/{id}`, `/stats/extended` (`pathIds:[130]` — страны), `/stats/sites` — паблишеры, `/campaigns/{id}/update`, `/campaigns/activate|pause`;
@@ -70,7 +70,7 @@ CRM:
 - **EPM** = `доход / показы монетизации × 1000`.
 - **Уник. посетители** = `COUNT(DISTINCT click_id)` в `clicks` за период/день.
 - **JS с click_id** = `COUNT(DISTINCT click_id)` среди строк с `js=1`. Это же значение используется как уникальный посетитель в GEO/паблишерах.
-- **JS %** = `уник. JS / клики Kadam × 100`.
+- **JS %** = `уник. JS / уник. посетители × 100` — обе величины из одной таблицы `clicks` по `click_id`, сравнение с Kadam-срезом не делается.
 - **ads/user** = `impressions / visitors` (защита от пережога: при превышении порога ставка режется вдвое).
 - **Рекомендованная ставка** = `clamp(EPC / 2, 0.0001, maxBid)`, где `EPC = money / clicks`. В ручном режиме ставку вводит оператор; `0` = не сохранять.
 
@@ -123,9 +123,9 @@ CRM:
 
 - `click.php` пишет клик в `clicks` и выставляет cookies `vf_click` (= click_id) и `vf_site` (= c1) перед редиректом на сайт.
 - JS-сниппет (`site-tools/js-detect.js`) читает `c1/c2` из URL, а при их отсутствии — из cookies, и шлёт события:
-  - локально: `/js-event.php` на домене;
-  - централизованно для доменов без локального сайта: `https://pornfluxx.ru/js-event.php` (шаблон `site-tools/js-detect-central.js.tpl`).
-- События: `js_ready` (ставит `clicks.js=1` по click_ref), `page_view`, `video_watch10` (10 секунд реально играющего видео при видимой вкладке).
+  - локально: `/js-event.php` на домене (например `https://velvetflux.click/js-event.php`);
+  - централизованно для доменов без локального сайта: `https://pornfluxx.ru/js-event.php` (файл `js-event.php`, `domain_id` в теле).
+- Оба приёмника обновляют **только** `clicks` по `c2 = click_id`: `js_ready → js=1`, `page_view → page_views++, land_views=max`, `video_watch10 → watch10=1, watch_sec=max`. В `landing_events` ничего не пишется, старые строки там archived.
 - Блок кода лежит в `ad_blocks` как `JS_detect`, маппинг `ad_block_pages(page_key='all')` обязателен.
 
 ---
