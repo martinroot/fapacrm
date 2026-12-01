@@ -68,7 +68,7 @@ php kadam-publishers-v1.php --unblock --camp=1290 --kadam=955610 --zones=ID,ID -
 - Наши метрики считаются из одной таблицы `db_<domain>.clicks`, сгруппированной и дедуплицированной по `(c1, click_id)`: уник. посетители = distinct valid ID; уник. JS = subset `js=1`; JS% = уник. JS / уник. посетители; 10s+ = уникальные ID с `watch10=1`; Views/user = `SUM(page_views) / уник. посетители`.
 - Kadam clicks, impressions, spend, ROI, CPM и BL остаются значениями `/stats/sites`, не подменяются локальными счётчиками.
 - `cost`/`revenue` повторных строк одного click_id не суммируются повторно. Паблишерский доход показывается только при прямом значении `clicks.revenue`; иначе `н/д`, без распределения дохода домена. VibeMetrics depth — доменная, не macrosId-атрибуция.
-- JS endpoints обновляют запись по `click_id + c1`; несовпавший macrosId/неизвестный click_id не принимаются. События в `landing_events` не являются источником отчётных цифр.
+- JS endpoints обновляют запись по `click_id + c1`; несовпавший macrosId/неизвестный click_id возвращают 404. Детектор выбирает URL `click_id`, затем cookie `vf_click`, затем raw `c2`; URL `cid` игнорируется, потому что после редиректа это внутренний PK строки. События в `landing_events` не являются источником отчётных цифр.
 
 ## Ловушки
 

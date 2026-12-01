@@ -123,7 +123,7 @@ CRM:
 ## 6. JS-трекинг
 
 - `click.php` пишет клик в `clicks` и выставляет cookies `vf_click` (= click_id) и `vf_site` (= c1) перед редиректом на сайт.
-- JS-сниппет (`site-tools/js-detect.js`) читает `c1/c2` из URL, а при их отсутствии — из cookies, и шлёт события:
+- JS-сниппет (`site-tools/js-detect.js`) разрешает ID в порядке `click_id` URL → cookie `vf_click` → raw `c2`, а publisher macrosId берёт из `c1` URL/cookie `vf_site`. Не использовать landing `cid`: после редиректа `click.php` это внутренний автоинкрементный ID строки. События идут по каноническому `click_id`:
   - локально: `/js-event.php` на домене (например `https://velvetflux.click/js-event.php`);
   - централизованно для доменов без локального сайта: `https://pornfluxx.ru/js-event.php` (файл `js-event.php`, `domain_id` в теле).
 - Оба приёмника обновляют **только** `clicks` по каноническому `click_id` **и** `c1=site_ref`, исключая внутренние `campaign_id='1'`: `js_ready → js=1`, `page_view → page_views++, land_views=max`, `video_watch10 → watch10=1, watch_sec=max`. Неизвестный ID или несовпавший macrosId возвращает 404. В `landing_events` ничего не пишется; её старые строки не участвуют в отчётах.

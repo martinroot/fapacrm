@@ -5,7 +5,7 @@
       var m = document.cookie.match(new RegExp("(?:^|; )" + name + "=([^;]*)"));
       return m ? decodeURIComponent(m[1]) : "";
     }
-    var click = q.get("c2") || cookie("vf_click") || "";
+    var click = q.get("click_id") || cookie("vf_click") || q.get("c2") || "";
     var site = q.get("c1") || cookie("vf_site") || "";
     var uiq = localStorage.getItem("vf_uiq");
     if (!uiq) {
