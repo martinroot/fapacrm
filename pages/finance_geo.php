@@ -142,7 +142,7 @@ foreach ((array)($stats['json']['data']['rows'] ?? []) as $r) {
     'k_spend' => (float)str_replace([' ', '$'], '', (string)($r['spending'] ?? 0)),
     'k_roi' => (float)($r['ROI'] ?? 0),
     'k_ctr' => (float)($r['CTR'] ?? 0),
-    'our_clicks' => 0, 'our_cost' => 0.0, 'our_live' => 0,
+    'our_clicks' => 0, 'our_visitors' => 0, 'our_js' => 0, 'our_cost' => 0.0,
     'taco_rev' => 0.0, 'taco_imp' => 0,
   ];
 }
@@ -153,7 +153,9 @@ $cloneClickErr = false;
 if ($clone !== '' && preg_match('/^[A-Za-z0-9_]+$/', $clone)) {
   try {
     $q = $db->query("SELECT UPPER(COALESCE(NULLIF(country,''),c3)) cc, COUNT(*) n,
-                            ROUND(SUM(cost),6) cost, SUM(js>0) live
+                            ROUND(SUM(cost),6) cost, SUM(js>0) live,
+                            COUNT(DISTINCT click_id) visitors,
+                            COUNT(DISTINCT CASE WHEN js>0 THEN click_id END) js_visitors
                        FROM `$clone`.clicks
                       WHERE ts >= UTC_DATE() AND campaign_id='" . $db->real_escape_string((string)$cid) . "'
                       GROUP BY cc");
@@ -163,12 +165,13 @@ if ($clone !== '' && preg_match('/^[A-Za-z0-9_]+$/', $clone)) {
     if ($cc === '') continue;
     if (!isset($rows[$cc])) $rows[$cc] = [
       'cc'=>$cc,'kid'=>(int)($ccToId[$cc] ?? 0),'title'=>$cc,'k_views'=>0,'k_clicks'=>0,
-      'k_spend'=>0.0,'k_roi'=>0.0,'k_ctr'=>0.0,'our_clicks'=>0,'our_cost'=>0.0,'our_live'=>0,
+      'k_spend'=>0.0,'k_roi'=>0.0,'k_ctr'=>0.0,'our_clicks'=>0,'our_visitors'=>0,'our_js'=>0,'our_cost'=>0.0,
       'taco_rev'=>0.0,'taco_imp'=>0,
     ];
     $rows[$cc]['our_clicks'] = (int)$x['n'];
+    $rows[$cc]['our_visitors'] = (int)($x['visitors'] ?? 0);
+    $rows[$cc]['our_js'] = (int)($x['js_visitors'] ?? 0);
     $rows[$cc]['our_cost'] = (float)$x['cost'];
-    $rows[$cc]['our_live'] = (int)$x['live'];
   }
 }
 
@@ -273,15 +276,15 @@ $rawState = @file_get_contents('/var/lib/kadam-buy-guard-v1.json');
 if ($rawState !== false) { $gs = json_decode($rawState, true); if (is_array($gs)) $guardState = $gs[(string)$cid] ?? []; }
 
 $kTotalSpend = 0.0; $kTotalClicks = 0.0; $kTotalViews = 0.0;
-$ourTotalClicks = 0; $ourTotalCost = 0.0;
+$ourTotalVisitors = 0; $ourTotalJs = 0; $ourTotalCost = 0.0;
 foreach ($rows as $r) {
   $kTotalSpend += $r['k_spend']; $kTotalClicks += $r['k_clicks']; $kTotalViews += $r['k_views'];
-  $ourTotalClicks += $r['our_clicks']; $ourTotalCost += $r['our_cost'];
+  $ourTotalVisitors += $r['our_visitors']; $ourTotalJs += $r['our_js']; $ourTotalCost += $r['our_cost'];
 }
 uasort($rows, static function ($a, $b) {
   $c = ($b['k_clicks'] ?? 0) <=> ($a['k_clicks'] ?? 0);
   if ($c !== 0) return $c;
-  return ($b['our_clicks'] ?? 0) <=> ($a['our_clicks'] ?? 0);
+  return ($b['our_js'] ?? 0) <=> ($a['our_js'] ?? 0);
 });
 
 function fg_badge(string $text, string $cls = 'secondary'): string {
@@ -375,9 +378,9 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
 <table class="table table-sm table-striped table-hover align-middle">
 <thead class="table-light">
 <tr>
-  <th>Страна</th><th title="ставка Kadam — можно скорректировать">Ставка Kadam</th><th>Расчёт CPC</th><th>Реклам/юзер</th><th>✓</th><th>Показы</th><th>Клики Kadam</th>
-  <th>Расход Kadam</th><th>ROI Kadam</th><th>Наши клики</th><th>Наш расход</th>
-  <th>JS-живые</th><th>Доход по стране</th>
+  <th>Страна</th><th title="ставка Kadam — можно скорректировать">Ставка Kadam</th><th>Расчёт CPC</th><th>Реклам/юзер</th><th>✓</th>
+  <th title="уникальный click_id">Уник. посетители</th><th title="уникальный click_id с js=1">JS с click_id</th><th>Показы</th><th>Клики Kadam</th>
+  <th>Расход Kadam</th><th>ROI Kadam</th><th>Наш расход</th><th>Доход по стране</th>
   <th title="спенд / клики Kadam">CPC $</th>
   <th title="CPC × 1000">CPM $</th>
   <th title="доход / показы монетизации × 1000">EPM $</th>
@@ -397,13 +400,13 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
   $signals = [];
   if ($r['k_spend'] >= 0.2 && $r['k_roi'] < 0) $signals[] = fg_badge('убыточно', 'danger');
   if ($bid !== null && $bid['bid'] > 0 && $bid['bid'] < 0.0001) $signals[] = fg_badge('ниже порога аукциона', 'warning');
-  if ($r['our_clicks'] > 0 && $r['our_live'] === 0) $signals[] = fg_badge('JS не сработал', 'danger');
+  if ($r['our_visitors'] > 0 && $r['our_js'] === 0) $signals[] = fg_badge('JS не сработал', 'danger');
   if (!$signals) $signals[] = fg_badge('норма', 'success');
   $mbRev = $mybidByCc[$r['cc']] ?? null;
   $revCountry = (float)($r['taco_rev'] ?? 0) + (float)($mbRev ?? 0);
   $revSrc = ($tacoOn ? 'Taco ' : '') . ($mbRev !== null ? 'MyBid' : '');
   $hasRev = ($mbRev !== null || $tacoOn);
-  if ($r['our_clicks'] > 0 && !$hasRev) $signals[] = fg_badge('нет geo-дохода', 'secondary');
+  if ($r['our_visitors'] > 0 && !$hasRev) $signals[] = fg_badge('нет geo-дохода', 'secondary');
   $monImpr = (int)($mybidImprByCc[$r['cc']] ?? 0);
   if ($monImpr <= 0) $monImpr = (float)$r['k_views'];
   $cpc = $r['k_clicks'] > 0 ? $r['k_spend'] / $r['k_clicks'] : 0.0;
@@ -421,13 +424,13 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
   <td data-suggest class="text-secondary">—</td>
   <td data-ads-user class="text-secondary">—</td>
   <td><input type="checkbox" class="geo-pick" checked data-kid="<?= (int)$r['kid'] ?>"></td>
+  <td title="сырых кликов: <?= (int)$r['our_clicks'] ?>"><?= (int)$r['our_visitors'] ?></td>
+  <td><?= (int)$r['our_js'] ?></td>
   <td><?= fg_num($r['k_views'], 0) ?></td>
   <td><?= fg_num($r['k_clicks'], 0) ?></td>
   <td>$<?= fg_num($r['k_spend'], 4) ?></td>
   <td style="<?= $r['k_roi'] < 0 ? 'color:#b00;font-weight:700' : 'color:#080' ?>"><?= fg_num($r['k_roi'], 1) ?>%</td>
-  <td><?= (int)$r['our_clicks'] ?></td>
   <td>$<?= fg_num($r['our_cost'], 4) ?></td>
-  <td><?= (int)$r['our_live'] ?></td>
   <td><?= $hasRev ? '$' . fg_num($revCountry, 4) . ' <span class="text-secondary small">' . fg_h($revSrc) . '</span>' : '<span class="text-secondary" title="нет geo-атрибуции ни из MyBid, ни из Takoloco">н/д</span>' ?></td>
   <td>$<?= fg_num($cpc, 6) ?></td>
   <td>$<?= fg_num($cpm, 4) ?></td>
@@ -439,9 +442,8 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
 <?php endforeach; ?>
 </tbody>
 <tfoot class="table-light">
-<tr><th>ИТОГО</th><th></th><th></th><th></th><th></th><th></th><th><?= fg_num($kTotalClicks, 0) ?></th>
-<th>$<?= fg_num($kTotalSpend, 4) ?></th><th></th><th><?= (int)$ourTotalClicks ?></th>
-<th>$<?= fg_num($ourTotalCost, 4) ?></th><th></th>
+<tr><th>ИТОГО</th><th></th><th></th><th></th><th></th><th><?= (int)$ourTotalVisitors ?></th><th><?= (int)$ourTotalJs ?></th><th><?= fg_num($kTotalViews, 0) ?></th><th><?= fg_num($kTotalClicks, 0) ?></th>
+<th>$<?= fg_num($kTotalSpend, 4) ?></th><th></th><th>$<?= fg_num($ourTotalCost, 4) ?></th>
 <th>$<?= fg_num($domainRev, 4) ?> <span class="text-secondary small">весь домен, без geo</span></th>
 <th>$<?= fg_num($kTotalClicks > 0 ? $kTotalSpend / $kTotalClicks : 0, 6) ?></th>
 <th>$<?= fg_num($kTotalClicks > 0 ? ($kTotalSpend / $kTotalClicks) * 1000 : 0, 4) ?></th>
