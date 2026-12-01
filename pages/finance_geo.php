@@ -414,8 +414,7 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
 <tr data-cc="<?= fg_h(strtoupper($r['cc'])) ?>" data-kid="<?= (int)$r['kid'] ?>">
   <td title="<?= fg_h($r['title']) ?>"><b><?= fg_h($r['cc'] !== '' ? $r['cc'] : ('K' . $r['kid'])) ?></b></td>
   <td><?php if ($bid !== null): ?>
-    <input type="number" step="0.0001" min="0.0001" max="0.0215" class="form-control form-control-sm geo-bid" style="width:88px;display:inline-block;font-size:11px;padding:0 3px" value="<?= fg_num($bid['bid'], 6, '.', '') ?>" data-kid="<?= (int)$r['kid'] ?>" title="lead $<?= fg_num($bid['lead'], 4) ?>">
-    <button type="button" class="mini" title="Сохранить ставку" onclick="geoSetBid(<?= (int)$r['kid'] ?>, this)">✓</button>
+    <input type="number" step="0.0001" min="0.0001" max="0.0215" class="form-control form-control-sm geo-bid" style="width:88px;display:inline-block;font-size:11px;padding:0 3px" value="<?= fg_num($bid['bid'], 6, '.', '') ?>" data-kid="<?= (int)$r['kid'] ?>" title="lead $<?= fg_num($bid['lead'], 4) ?> — сохраняется автоматически" onchange="geoSetBid(this)">
     <?php else: ?><span class="text-secondary">—</span><?php endif; ?></td>
   <td data-suggest class="text-secondary">—</td>
   <td data-ads-user class="text-secondary">—</td>
@@ -481,19 +480,25 @@ async function geoFetch(url, opts) {
 function geoMsg(text, ok) {
   document.getElementById('gcMsg').innerHTML = '<div class="alert alert-' + (ok ? 'success' : 'danger') + ' py-1">' + geoEsc(text) + '</div>';
 }
-async function geoSetBid(kid, btn) {
-  const input = btn.parentNode.querySelector('.geo-bid');
-  const bid = Number(input ? input.value : 0);
-  if (!(bid >= 0.0001 && bid <= 0.0215)) { geoMsg('ставка вне диапазона 0.0001..0.0215', false); return; }
+async function geoSetBid(input) {
+  const kid = input.dataset.kid;
+  const bid = Number(input.value);
+  if (!(bid >= 0.0001 && bid <= 0.0215)) {
+    geoMsg('ставка вне диапазона 0.0001..0.0215', false);
+    input.style.borderColor = '#dc2626';
+    return;
+  }
+  input.style.borderColor = '#999';
   const fd = new FormData();
   fd.set('action', 'set_bid'); fd.set('domain_id', String(GEO_DID));
   fd.set('campaign_id', String(GEO_CID)); fd.set('countries', String(kid));
   fd.set('bid', String(bid)); fd.set('_csrf', GEO_CSRF);
   try {
     const r = await geoFetch(GEO_API, {method:'POST', body:fd});
-    geoMsg(r.success ? ('Ставка ' + bid + ' сохранена, backup=' + r.backup) : r.error, r.success);
-    if (r.success) setTimeout(() => location.reload(), 600);
-  } catch (e) { geoMsg(e.message, false); }
+    input.style.borderColor = r.success ? '#16a34a' : '#dc2626';
+    geoMsg(r.success ? ('Страна ' + kid + ': ставка ' + bid + ' сохранена, backup=' + r.backup) : r.error, r.success);
+    if (r.success) setTimeout(() => { input.style.borderColor = ''; }, 2500);
+  } catch (e) { input.style.borderColor = '#dc2626'; geoMsg(e.message, false); }
 }
 
 function geoToggleAccount() {
