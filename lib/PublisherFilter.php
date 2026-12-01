@@ -10,7 +10,7 @@ final class PublisherFilter
     $why = [];
     if ((int)$c['min_clicks'] > 0 && (float)($row['k_clicks'] ?? 0) < (int)$c['min_clicks'])
       $why[] = 'мало кликов';
-    if (isset($c['max_roi_pct']) && $c['max_roi_pct'] !== '' && (float)($row['k_roi'] ?? 0) < (float)$c['max_roi_pct'])
+    if (isset($c['max_roi_pct']) && $c['max_roi_pct'] !== '' && (float)($row['k_roi'] ?? $row['roi'] ?? 0) < (float)$c['max_roi_pct'])
       $why[] = 'ROI ниже порога';
     if (isset($c['min_js_pct']) && $c['min_js_pct'] !== '' && (float)($row['js_pct'] ?? 0) < (float)$c['min_js_pct'])
       $why[] = 'JS ниже порога';
