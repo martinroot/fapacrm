@@ -44,6 +44,27 @@ final class MyBidMcp
     return $out;
   }
 
+
+  /** Аккаунтный отчёт без фильтра по tag_id: дата × страна. */
+  public static function accountRange(string $from, string $to, array $dimensions = ['date', 'country'], bool $fresh = false): array
+  {
+    $days = (int)((strtotime($to) - strtotime($from)) / 86400) + 1;
+    if (!self::validPeriod($days)) throw new RuntimeException('MyBidMcp: период вне 1..32 дней');
+    $key = md5('account|' . $from . '|' . $to . '|' . implode(',', $dimensions));
+    $f = self::CACHE_DIR . '/mybid_mcp_account_' . $key . '.json';
+    if (!$fresh) { $c = self::cache_read($f, 300); if ($c !== null) return $c + ['cached' => true]; }
+    $args = [
+      'date_from' => $from, 'date_to' => $to,
+      'metrics' => ['money', 'impressions', 'clicks', 'cpc', 'cpm'],
+      'dimensions' => $dimensions, 'limit' => 1000,
+    ];
+    $r = self::call('run_report', $args);
+    $out = ['rows' => $r['rows'] ?? [], 'totals' => $r['totals'] ?? null,
+            'row_count' => (int)($r['row_count'] ?? 0), 'truncated' => !empty($r['truncated']), 'cached' => false];
+    self::cache_write($f, $out);
+    return $out;
+  }
+
   public static function available(): bool
   {
     return is_file(self::TOKEN_FILE) && trim((string)@file_get_contents(self::TOKEN_FILE)) !== '';

@@ -58,6 +58,17 @@ function bc_max_bid(string $token, int $cid): float
   return $v > 0 ? min($v, 10.0) : 0.0215;
 }
 
+function bc_any_token(mysqli $db): string
+{
+  $q = $db->query("SELECT params_json FROM crm_cron_jobs WHERE connector='kadam_cost_v1' AND is_enabled=1 ORDER BY updated_at DESC LIMIT 20");
+  while ($q && ($x = $q->fetch_row())) {
+    $p = json_decode((string)$x[0], true);
+    $t = (string)($p['bearer'] ?? ($p['api_key'] ?? ''));
+    if ($t !== '') return $t;
+  }
+  bc_out(['success' => false, 'error' => 'нет рабочего bearer Kadam'], 500);
+}
+
 function bc_token(mysqli $db, int $cid, bool $validate = true): string {
   $q = $db->query("SELECT params_json FROM crm_cron_jobs WHERE connector='kadam_cost_v1' AND is_enabled=1 ORDER BY updated_at DESC LIMIT 20");
   while ($q && ($x = $q->fetch_row())) {
@@ -167,7 +178,7 @@ $db = db_connect();
 $action = req_str('action', 'status');
 $did = req_int('domain_id', 0);
 // list/log работают без domain_id; test/algorithm не требуют чтения Kadam.
-if (!in_array($action, ['list', 'log'], true)) {
+if (!in_array($action, ['list', 'log', 'account_geo'], true)) {
   $domain = bc_domain($db, $did);
   $cid = $domain['cid'];
   $noKadamRead = in_array($action, ['test_on', 'test_off', 'save_algorithm'], true);
@@ -255,6 +266,65 @@ if ($action === 'log') {
   $items = [];
   while ($q && ($x = $q->fetch_assoc())) $items[] = $x;
   bc_out(['success' => true, 'data' => $items]);
+}
+
+if ($action === 'account_geo') {
+  require_once __DIR__ . '/lib/connectors/MyBidMcp.php';
+  $days = min(30, max(1, req_int('days', 7)));
+  $to = gmdate('Y-m-d');
+  $from = gmdate('Y-m-d', time() - ($days - 1) * 86400);
+  $fresh = req_int('fresh', 0) === 1;
+
+  $tok = bc_any_token($db);
+  $ctl = new BuyControl($db, $tok);
+  $all = $ctl->campaigns();
+  $ids = array_keys($all);
+  if (!$ids) bc_out(['success' => false, 'error' => 'нет кампаний в аккаунте'], 502);
+
+  $kd = [];
+  $ccMap = cc_map($db);
+  $parts = array_chunk($ids, 200);
+  foreach ($parts as $part) {
+    $r = bc_req('POST', '/stats/extended', $tok, [
+      'campaignIds' => array_values($part), 'perPage' => 500, 'pathIds' => [130],
+      'filters' => ['dateFrom' => $from, 'dateTo' => $to, 'timezone' => 0],
+    ]);
+    if (empty($r['json']['success'])) bc_out(['success' => false, 'error' => 'Kadam stats failed', 'raw' => mb_substr($r['raw'], 0, 200)], 502);
+    foreach ((array)($r['json']['data']['rows'] ?? []) as $row) {
+      $n = (array)($row['name'] ?? []);
+      if (($n['type'] ?? '') !== 'slice_value') continue;
+      $kid = (int)($n['id'] ?? 0);
+      $code = $ccMap[$kid]['cc'] ?? '';
+      $key = $code !== '' ? $code : ('K' . $kid);
+      if (!isset($kd[$key])) $kd[$key] = ['cc' => $key, 'title' => (string)($n['title'] ?? ''),
+        'views' => 0.0, 'clicks' => 0.0, 'spend' => 0.0];
+      $kd[$key]['views'] += bc_num($row['views'] ?? 0);
+      $kd[$key]['clicks'] += bc_num($row['clicks'] ?? 0);
+      $kd[$key]['spend'] += bc_num($row['spending'] ?? 0);
+    }
+  }
+  $kadam = array_values($kd);
+  usort($kadam, static fn($a, $b) => ($b['clicks'] <=> $a['clicks']) ?: ($b['spend'] <=> $a['spend']));
+
+  $mb = MyBidMcp::accountRange($from, $to, ['date', 'country'], $fresh);
+  $rows = [];
+  foreach ((array)$mb['rows'] as $r) {
+    $money = (float)($r['money'] ?? 0);
+    $impr = (float)($r['impressions'] ?? 0);
+    $clicks = (float)($r['clicks'] ?? 0);
+    $rows[] = [
+      'date' => (string)($r['date'] ?? ''), 'cc' => strtoupper((string)($r['country'] ?? '')),
+      'money' => round($money, 6), 'impressions' => (int)$impr, 'clicks' => (int)$clicks,
+      'cpm' => $impr > 0 ? round($money / $impr * 1000, 6) : 0.0,
+      'epc' => $clicks > 0 ? round($money / $clicks, 6) : 0.0,
+    ];
+  }
+  usort($rows, static fn($a, $b) => ($b['date'] <=> $a['date']) ?: ($b['money'] <=> $a['money']));
+
+  bc_out(['success' => true, 'from' => $from, 'to' => $to, 'days' => $days,
+          'campaigns' => count($ids), 'kadam' => $kadam, 'rows' => $rows,
+          'totals' => $mb['totals'], 'truncated' => (bool)$mb['truncated'],
+          'cached' => (bool)$mb['cached']]);
 }
 
 if ($action === 'algorithm') {

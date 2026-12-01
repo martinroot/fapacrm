@@ -320,17 +320,33 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
     </div>
     <div class="mt-2 d-flex flex-wrap gap-1">
       <button class="btn btn-sm btn-outline-primary" onclick="geoRefresh(1)">⟳ Kadam + MyBid</button>
-      <button class="btn btn-sm btn-outline-info" onclick="geoApplySettings()">💾 Алгоритм</button>
-      <button class="btn btn-sm btn-warning" onclick="geoTest('on')">🧪 Тест</button>
-      <button class="btn btn-sm btn-outline-warning" onclick="geoTest('off')">✕ Снять тест</button>
-      <button class="btn btn-sm btn-success" onclick="geoApplyBids()">✅ Применить ставки</button>
-      <button class="btn btn-sm btn-outline-success" onclick="geoAct('campaign_activate')">📤 На модерацию</button>
+      <button id="gcAccountBtn" class="btn btn-sm btn-outline-dark" onclick="geoToggleAccount()">🌐 Весь аккаунт</button>
+      <span id="gcMode" class="small text-secondary align-self-center"></span>
+      <button class="btn btn-sm btn-outline-info geo-domain-only" onclick="geoApplySettings()">💾 Алгоритм</button>
+      <button class="btn btn-sm btn-warning geo-domain-only" onclick="geoTest('on')">🧪 Тест</button>
+      <button class="btn btn-sm btn-outline-warning geo-domain-only" onclick="geoTest('off')">✕ Снять тест</button>
+      <button class="btn btn-sm btn-success geo-domain-only" onclick="geoApplyBids()">✅ Применить ставки</button>
+      <button class="btn btn-sm btn-outline-success geo-domain-only" onclick="geoAct('campaign_activate')">📤 На модерацию</button>
     </div>
     <div id="gcMsg" class="mt-2 small"></div>
   </div>
 </div>
 
-<div class="alert alert-light border small">
+<div id="accountGeo" class="card shadow-sm mb-3 d-none">
+  <div class="card-header d-flex justify-content-between align-items-center">
+    <b>🌐 Гео всего аккаунта — только дата и страна (без доменов/типов)</b>
+    <span class="small text-secondary" id="accMeta"></span>
+  </div>
+  <div class="table-responsive p-2">
+    <table class="table table-sm table-striped mb-0">
+      <thead class="table-light"><tr><th>Дата</th><th>Гео</th><th class="text-end">Клики</th><th class="text-end">Показы</th><th class="text-end">Доход $</th><th class="text-end">CPM $</th><th class="text-end">EPC $</th></tr></thead>
+      <tbody id="accBody"><tr><td colspan="7" class="text-center text-secondary">загрузка…</td></tr></tbody>
+    </table>
+  </div>
+  <div class="small text-secondary p-2" id="accKadam"></div>
+</div>
+
+<div class="alert alert-light border small" id="geoAlert">
   <b>Алгоритм закупа:</b> активная РК с расходом ≥ $0.20 и отрицательным ROI → гард ставит на паузу;
   на следующий день — retest. Сейчас:
   <?php if ($guardState): ?>
@@ -354,7 +370,7 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
     </button>
   </li>
 </ul>
-<div class="tab-content">
+<div class="tab-content" id="geoTabs">
 <div class="tab-pane fade show active" id="tabCountries" role="tabpanel">
 <div class="table-responsive">
 <table class="table table-sm table-striped table-hover align-middle">
@@ -497,7 +513,7 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
 const GEO_API = 'api_buy_console.php';
 const GEO_DID = <?= (int)$domainId ?>;
 const GEO_CID = <?= (int)$cid ?>;
-let GEO_CSRF = '', GEO_ROWS = [];
+let GEO_CSRF = '', GEO_ROWS = [], GEO_ACCOUNT = false;
 const geoEsc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function geoFetch(url, opts) {
   const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 30000);
@@ -517,8 +533,40 @@ function geoPost(action, extra) {
   Object.entries(extra || {}).forEach(([k,v]) => fd.set(k, String(v)));
   return geoFetch(GEO_API, {method:'POST', body:fd});
 }
+function geoToggleAccount() {
+  GEO_ACCOUNT = !GEO_ACCOUNT;
+  document.getElementById('accountGeo').classList.toggle('d-none', !GEO_ACCOUNT);
+  document.getElementById('geoTabs').classList.toggle('d-none', GEO_ACCOUNT);
+  document.getElementById('geoAlert').classList.toggle('d-none', GEO_ACCOUNT);
+  document.querySelectorAll('.geo-domain-only').forEach(b => { b.disabled = GEO_ACCOUNT; });
+  document.getElementById('gcAccountBtn').textContent = GEO_ACCOUNT ? '↩ К домену' : '🌐 Весь аккаунт';
+  document.getElementById('gcMode').textContent = GEO_ACCOUNT ? 'аккаунт: все кампании и теги' : '';
+  geoRefresh(1);
+}
+async function geoLoadAccount(fresh) {
+  const days = document.getElementById('gcDays').value;
+  const r = await geoFetch(GEO_API + '?action=account_geo&days=' + days + '&fresh=' + (fresh ? 1 : 0));
+  if (!r.success) throw new Error(r.error || 'account_geo');
+  const body = document.getElementById('accBody');
+  body.innerHTML = (r.rows || []).map(x =>
+    '<tr><td>' + geoEsc(x.date) + '</td><td><b>' + geoEsc(x.cc) + '</b></td>' +
+    '<td class="text-end">' + Number(x.clicks).toFixed(0) + '</td>' +
+    '<td class="text-end">' + Number(x.impressions).toFixed(0) + '</td>' +
+    '<td class="text-end">$' + Number(x.money).toFixed(4) + '</td>' +
+    '<td class="text-end">$' + Number(x.cpm).toFixed(4) + '</td>' +
+    '<td class="text-end">$' + Number(x.epc).toFixed(6) + '</td></tr>').join('') ||
+    '<tr><td colspan="7" class="text-center text-secondary">нет данных</td></tr>';
+  document.getElementById('accMeta').textContent = r.from + '…' + r.to + ' · кампаний ' + r.campaigns +
+    ' · строк ' + (r.rows || []).length + (r.cached ? ' · кэш' : '');
+  const k = (r.kadam || []).slice(0, 25);
+  document.getElementById('accKadam').innerHTML = '<b>Kadam, гео за период (без даты):</b> ' +
+    k.map(x => geoEsc(x.cc) + ' ' + Number(x.clicks).toFixed(0) + 'кл/$' + Number(x.spend).toFixed(2)).join(' · ');
+  document.getElementById('gcUpdated').textContent = 'аккаунт обновлён ' + new Date().toISOString().slice(11, 19) + ' UTC';
+  geoMsg('Загружено дата×гео: ' + (r.rows || []).length, true);
+}
 async function geoRefresh(fresh) {
   try {
+    if (GEO_ACCOUNT) { await geoLoadAccount(fresh); return; }
     const alg = await geoFetch(GEO_API + '?action=algorithm&domain_id=' + GEO_DID);
     if (!alg.success) throw new Error(alg.error || 'algorithm');
     GEO_CSRF = alg.csrf || GEO_CSRF;
