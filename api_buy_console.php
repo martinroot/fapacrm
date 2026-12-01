@@ -358,7 +358,7 @@ if ($action === 'test_on' || $action === 'test_off') {
     $reason = req_str('reason', 'тест из GEO');
     $who = 'crm:' . (string)($_SERVER['REMOTE_USER'] ?? 'basic-auth');
     $criteriaJson = json_encode($criteria, JSON_UNESCAPED_UNICODE);
-    $st->bind_param('iisssis', $cid, $did, $reason, $criteriaJson, $hours, $who);
+    $st->bind_param('iissis', $cid, $did, $reason, $criteriaJson, $hours, $who);
   } else {
     $st = $db->prepare('DELETE FROM crm_buy_test_mode WHERE campaign_id=?');
     $st->bind_param('i', $cid);
