@@ -95,9 +95,17 @@ def set_status(token, cid, status):
     return ok, 'readback status=%d' % rb['status']
 
 
-def eligible(clicks, spend, rev):
-    """Pure rule for tests: spend>=0.20 and ROI<0 (fraction)."""
+def eligible(clicks, spend, rev, test_mode=False):
+    """Pure rule: spend>=0.20 and ROI<0; never auto-pause a campaign in test mode."""
+    if test_mode:
+        return False
     return spend >= MIN_SPEND_OFF and (rev - spend) / spend < TODAY_OFF_ROI
+
+
+def test_mode_active(cid):
+    q = ("SELECT 1 FROM fapacrm.crm_buy_test_mode "
+         "WHERE campaign_id=" + str(int(cid)) + " AND expires_at > NOW() LIMIT 1")
+    return sql(q) == '1'
 
 
 def self_test():
@@ -106,7 +114,8 @@ def self_test():
     assert not eligible(1, 0.20, 0.20), 'zero ROI not off'
     assert not eligible(1, 0.20, 0.21), 'profit not off'
     assert not eligible(1, 0.0, 0.0), 'no division by zero'
-    print('PASS guard v1 rule: spend>=0.2, ROI<0 strict')
+    assert not eligible(1, 0.20, 0.10, test_mode=True), 'test mode blocks auto-pause'
+    print('PASS guard v1 rule: spend>=0.2, ROI<0 strict, test_mode respected')
 
 
 def main():
@@ -183,6 +192,9 @@ def main():
         st = c['status']
         if st in MODERATION_STATUS:
             log('%s: moderation status=%d; skip' % (cid, st))
+            continue
+        if st in ACTIVE_STATUS and test_mode_active(cid):
+            log('%s: SKIP PAUSE — test_mode active' % cid)
             continue
         spend = spend_today(token, cid, day)
         rv = rev.get(reg[cid], 0.0)
