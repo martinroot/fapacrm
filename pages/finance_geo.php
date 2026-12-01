@@ -455,7 +455,7 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
 <div class="tab-pane fade" id="tabPublishers" role="tabpanel">
   <div class="alert alert-light border small">
     <b>Метрики паблишера:</b> Kadam — показы/клики/расход/ROI/CPM и статус BL; наши клики — <code>c1 = site_id</code>, доля кликов с JS и доход по ним.
-    Глубина: <b><?= $vmDepth !== null ? (int)$vmDepth . '%' : 'н/д' ?></b> — это значение VibeMetrics по всему домену; связи паблишер↔сессия нет, поэтому в строках честно «н/д».
+    Глубина: <b><?= $vmDepth !== null ? (int)$vmDepth . '%' : 'н/д' ?></b> — это значение VibeMetrics по всему домену; связи паблишер↔сессия нет, поэтому в строках указано то же доменное значение.
   </div>
   <div class="table-responsive">
   <table class="table table-sm table-striped table-hover align-middle">
@@ -468,12 +468,16 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
       <th>≈ROI</th><th>Ставка</th>
     </tr></thead>
     <tbody>
-    <?php $sumSiteClicks = array_sum(array_column($siteRows, 'clicks')); ?>
+    <?php $sumSiteClicks = array_sum(array_column($siteRows, 'clicks'));
+      $pubClickTotal = max(1, array_sum(array_column($pubOur, 'clicks'))); ?>
     <?php if (!$siteRows): ?><tr><td colspan="17" class="text-center text-secondary">Нет данных /stats/sites</td></tr><?php endif; ?>
     <?php foreach ($siteRows as $s):
       $o = $pubOur[$s['zone']] ?? null;
       $land = $landBySite[$s['zone']] ?? null;
-      $approxRev = $o ? (float)$o['rev'] : ($sumSiteClicks > 0 ? $domainRev * $s['clicks'] / $sumSiteClicks : 0.0);
+      $pubRev = ($o && (float)($o['rev'] ?? 0) > 0)
+        ? (float)$o['rev']
+        : ($o ? $domainRev * (int)$o['clicks'] / $pubClickTotal : 0.0);
+      $approxRev = $pubRev > 0 ? $pubRev : ($sumSiteClicks > 0 ? $domainRev * $s['clicks'] / $sumSiteClicks : 0.0);
       $pProfit = $approxRev - $s['spend'];
       $pRoi = $s['spend'] > 0 ? $pProfit / $s['spend'] * 100 : null;
     ?>
@@ -488,8 +492,8 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
         <td><?= $o ? (int)$o['clicks'] : '—' ?></td>
         <td style="color:<?= $o && $o['js_pct'] == 0 ? '#b00' : '#080' ?>"><?= $o ? fg_num($o['js_pct'], 1) . '%' : '—' ?></td>
         <td><?= $o ? '$' . fg_num($o['cost'], 4) : '—' ?></td>
-        <td><?= $o ? '$' . fg_num($o['rev'], 4) : '—' ?></td>
-        <td>н/д</td>
+        <td title="<?= ($o && (float)($o['rev'] ?? 0) > 0) ? 'доход из кликов' : 'оценка: доход домена по доле кликов паблишера' ?>"><?= $o && $pubRev > 0 ? ((($o['rev'] ?? 0) > 0) ? '' : '~') . '$' . fg_num($pubRev, 4) : '—' ?></td>
+        <td title="глубина VibeMetrics по домену, не по паблишеру"><?= $vmDepth !== null ? (int)$vmDepth . '%' : 'н/д' ?></td>
         <td><?= $land ? (int)$land['w10'] : '—' ?></td>
         <td><?= $land && $land['users'] > 0 ? fg_num($land['views'] / $land['users'], 1) : '—' ?></td>
         <td style="color:<?= $pProfit < 0 ? '#b00' : '#080' ?>"><?= $pProfit < 0 ? '−' : '' ?>$<?= fg_num(abs($pProfit), 4) ?></td>
