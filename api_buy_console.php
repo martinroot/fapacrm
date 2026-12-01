@@ -2,6 +2,7 @@
 declare(strict_types=1);
 /** api_buy_console.php — JSON-бэкенд единой страницы закупа (Kadam v1 + CRM). */
 require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/lib/BuyControl.php';
 header('Content-Type: application/json; charset=utf-8');
 
 csrf_check();
@@ -17,6 +18,19 @@ function bc_out(array $d, int $code = 200): never {
 }
 function bc_num($v): float { return (float)str_replace([' ', '$', '%'], '', (string)$v); }
 function bc_log(string $s): void { @file_put_contents(BC_LOG, '[' . gmdate('Y-m-d H:i:s') . " UTC] " . $s . "\n", FILE_APPEND | LOCK_EX); }
+function bc_audit(mysqli $db, string $action, int $did, int $cid, string $target, array $before, array $after, bool $ok, ?string $error = null): void
+{
+  $st = $db->prepare('INSERT INTO crm_buy_actions (actor,domain_id,campaign_id,action,target,before_json,after_json,result,error)
+                      VALUES (?,?,?,?,?,?,?,?,?)');
+  if (!$st) { bc_log(sprintf('AUDIT-FALLBACK %s cid=%d ok=%d', $action, $cid, (int)$ok)); return; }
+  $actor = 'crm:' . (string)($_SERVER['REMOTE_USER'] ?? 'basic-auth');
+  $b = json_encode($before, JSON_UNESCAPED_UNICODE);
+  $a = json_encode($after, JSON_UNESCAPED_UNICODE);
+  $res = $ok ? 'ok' : 'fail';
+  $st->bind_param('siissssss', $actor, $did, $cid, $action, $target, $b, $a, $res, $error);
+  $st->execute();
+}
+
 function bc_req(string $method, string $path, string $token, ?array $body = null): array {
   $ch = curl_init(BC_API . $path);
   $headers = ['Authorization: Bearer ' . $token, 'Accept: application/json', 'User-Agent: curl/8.5.0'];
@@ -169,7 +183,91 @@ if ($action === 'status') {
   ]]);
 }
 
-// ---- все ниже — WRITE,icated с бэкапом и аудитом ----
+if ($action === 'list') {
+  $q = $db->query("SELECT d.id AS domain_id, d.domain, c.campaign_id
+                   FROM crm_domains d JOIN crm_buy_campaigns c
+                     ON c.domain_id=d.id AND c.is_enabled=1
+                   ORDER BY d.domain");
+  $registry = [];
+  while ($q && ($x = $q->fetch_assoc())) $registry[] = $x;
+  $token = $registry ? bc_token($db, (int)$registry[0]['campaign_id']) : '';
+  $ctl = new BuyControl($db, $token);
+  $guard = [];
+  $raw = @file_get_contents('/var/lib/kadam-buy-guard-v1.json');
+  if ($raw !== false) { $g = json_decode($raw, true); if (is_array($g)) $guard = $g; }
+  $rows = [];
+  foreach ($registry as $x) {
+    $cid = (int)$x['campaign_id'];
+    $live = $ctl->campaign($cid);
+    $status = (int)($live['status'] ?? -1);
+    $ctl->statusCache($cid, (int)$x['domain_id'], $status,
+      isset($live['dayMoneyLimit']) ? (float)$live['dayMoneyLimit'] : null,
+      $live ? null : 'Kadam API unavailable');
+    $test = $ctl->testRow($cid);
+    $rev = 0.0; $spend = 0.0; $clicks = 0.0;
+    $f = $db->query("SELECT kind, SUM(amount) a, SUM(CAST(JSON_EXTRACT(meta_json,'$.clicks') AS DECIMAL(14,2))) k
+                     FROM crm_finance_daily
+                     WHERE domain_id=" . (int)$x['domain_id'] . " AND d=CURDATE()
+                       AND kind IN ('revenue','cost') GROUP BY kind");
+    while ($f && ($y = $f->fetch_assoc())) {
+      if ($y['kind'] === 'revenue') $rev = (float)$y['a'];
+      if ($y['kind'] === 'cost') { $spend = (float)$y['a']; $clicks = (float)$y['k']; }
+    }
+    $rows[] = [
+      'domain_id' => (int)$x['domain_id'], 'domain' => (string)$x['domain'], 'cid' => $cid,
+      'status' => $status, 'status_label' => BuyControl::statusLabel($status),
+      'day_limit' => $live['dayMoneyLimit'] ?? null,
+      'spend' => $spend, 'revenue' => $rev, 'clicks' => $clicks,
+      'roi' => $spend > 0 ? (($rev - $spend) / $spend * 100) : null,
+      'test_active' => BuyControl::testModeActive($test),
+      'test_expires_at' => $test['expires_at'] ?? null,
+      'guard' => $guard[(string)$cid] ?? [],
+      'api_ok' => (bool)$live,
+    ];
+  }
+  bc_out(['success' => true, 'data' => $rows, 'count' => count($rows),
+          'fetched_at' => gmdate('Y-m-d H:i:s'), 'csrf' => csrf_token()]);
+}
+
+if ($action === 'log') {
+  $limit = min(200, max(1, req_int('limit', 100)));
+  $q = $db->query("SELECT ts,actor,domain_id,campaign_id,action,target,result,error,
+                          LEFT(before_json,300) before_json, LEFT(after_json,300) after_json
+                   FROM crm_buy_actions ORDER BY ts DESC LIMIT " . $limit);
+  $items = [];
+  while ($q && ($x = $q->fetch_assoc())) $items[] = $x;
+  bc_out(['success' => true, 'data' => $items]);
+}
+
+if ($action === 'test_on' || $action === 'test_off') {
+  $hours = min(168, max(1, req_int('hours', 24)));
+  $before = $ctl = (new BuyControl($db, $token))->testRow($cid);
+  if ($action === 'test_on') {
+    $st = $db->prepare('INSERT INTO crm_buy_test_mode (campaign_id,domain_id,reason,expires_at,created_by)
+                        VALUES (?,?,?,DATE_ADD(NOW(), INTERVAL ? HOUR),?)
+                        ON DUPLICATE KEY UPDATE expires_at=VALUES(expires_at),reason=VALUES(reason)');
+    $reason = req_str('reason', 'ручной тест из finance');
+    $who = 'crm:' . (string)($_SERVER['REMOTE_USER'] ?? 'basic-auth');
+    $st->bind_param('iisis', $cid, $did, $reason, $hours, $who);
+  } else {
+    $st = $db->prepare('DELETE FROM crm_buy_test_mode WHERE campaign_id=?');
+    $st->bind_param('i', $cid);
+  }
+  $ok = $st->execute();
+  bc_audit($db, $action, $did, $cid, (string)$cid, (array)$before,
+           ['test_active' => $action === 'test_on', 'hours' => $hours], $ok, $st->error ?: null);
+  bc_out(['success' => $ok, 'test_active' => $action === 'test_on',
+          'error' => $ok ? null : $st->error]);
+}
+
+if ($action === 'bid_preview') {
+  $preview = (new BuyControl($db, $token))->forecast($cid, $nations ?: [34]);
+  bc_out(['success' => $preview['ok'],
+          'preview' => $preview['json']['data'] ?? null,
+          'error' => $preview['ok'] ? null : mb_substr($preview['raw'], 0, 220)]);
+}
+
+// ---- все ниже — WRITE с бэкапом и аудитом ----
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') bc_out(['success' => false, 'error' => 'POST required'], 405);
 
 $nations = [];
@@ -213,6 +311,8 @@ if ($action === 'set_bid' || $action === 'only_us' || $action === 'disable_count
   bc_log(sprintf('%s domain=%s cid=%d action=%s countries=%s bid=%s backup=%s result=%s',
     $res['ok'] ? 'WRITE' : 'FAIL', $domain['domain'], $cid, $action, implode(',', $nations),
     $action === 'disable_countries' ? '-' : (string)$newBid, $bak, mb_substr($res['msg'], 0, 160)));
+  bc_audit($db, $action, $did, $cid, implode(',', $nations), [],
+           ['countries' => $nations, 'bid' => $newBid, 'backup' => $bak], $res['ok'], $res['msg'] ?? null);
   bc_out(['success' => $res['ok'], 'error' => $res['ok'] ? null : $res['msg'], 'backup' => $bak, 'readback' => $res['readback']], $res['ok'] ? 200 : 422);
 }
 
@@ -237,6 +337,8 @@ if ($action === 'site_block' || $action === 'site_unblock') {
   }
   bc_log(sprintf('%s domain=%s cid=%d action=%s zones=%d readback=%d',
     $ok && $confirmed === count($zones) ? 'WRITE' : 'FAIL', $domain['domain'], $cid, $action, count($zones), $confirmed));
+  bc_audit($db, $action, $did, $cid, implode(',', $zones), [],
+           ['zones' => $zones, 'confirmed' => $confirmed], $ok && $confirmed === count($zones));
   bc_out(['success' => $ok, 'error' => $ok ? null : mb_substr($r['raw'], 0, 220), 'confirmed' => $confirmed], $ok ? 200 : 422);
 }
 
@@ -247,6 +349,7 @@ if ($action === 'site_bid') {
   ]);
   $ok = !empty($r['json']['success']);
   bc_log(sprintf('%s domain=%s cid=%d action=site_bid zones=%d bid=%s', $ok ? 'WRITE' : 'FAIL', $domain['domain'], $cid, count($zones), $bidRaw));
+  bc_audit($db, $action, $did, $cid, implode(',', $zones), [], ['zones' => $zones, 'bid' => $bidRaw], $ok);
   bc_out(['success' => $ok, 'error' => $ok ? null : mb_substr($r['raw'], 0, 220)], $ok ? 200 : 422);
 }
 
@@ -256,6 +359,8 @@ if ($action === 'campaign_pause' || $action === 'campaign_activate') {
   sleep(2);
   $rb = bc_campaign($token, $cid);
   bc_log(sprintf('WRITE domain=%s cid=%d action=%s status_after=%s', $domain['domain'], $cid, $action, $rb['status'] ?? '?'));
+  bc_audit($db, $action, $did, $cid, (string)$cid, ['status' => $camp['status'] ?? null],
+           ['status' => $rb['status'] ?? null], !empty($r['json']['success']));
   bc_out(['success' => !empty($r['json']['success']), 'status' => (int)($rb['status'] ?? -1), 'error' => empty($r['json']['success']) ? mb_substr($r['raw'], 0, 220) : null]);
 }
 

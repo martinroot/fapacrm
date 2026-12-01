@@ -14,12 +14,6 @@ declare(strict_types=1);
  *  - if WORK and profit <= -0.10 => STOP (pause Kadam campaigns)
  *  - if STOP and profit >  0.00 => WORK (reset/apply on site + activate Kadam campaigns)
  *
- * DEBUG:
- *  - ?dbg=1 shows debug block
- *  - ?force_pause=1 re-apply Kadam pause for STOP domains (even without transition)
- *  - ?force_act=1   re-apply Kadam activate for WORK domains (even without transition)
- *  - ?cid=878062 (manual override single campaign id for force_pause/force_act)  (for fast debug like your curl)
- *
  * Kadam API (YOUR CURL):
  *  POST https://partners.kadam.net/api/v1/campaigns/pause
  *  POST https://partners.kadam.net/api/v1/campaigns/activate
@@ -33,11 +27,6 @@ $db = db_connect();
 
 $day       = req_str('d', date('Y-m-d'));
 $domain_id = req_int('domain_id', 0);
-
-$DBG_FIN     = (req_int('dbg', 0) === 1);
-$FORCE_PAUSE = (req_int('force_pause', 0) === 1);
-$FORCE_ACT   = (req_int('force_act', 0) === 1);
-$MANUAL_CID  = req_int('cid', 0); // manual campaign id override (like your curl)
 
 // --- Telegram ---
 $tgToken = '356049721:AAFV49yK6ev-mPePw8pQRNKCBU8U3Ym_mgg';
@@ -315,16 +304,6 @@ foreach ($domains as $d) {
 echo '</select>';
 echo '<button class="btn btn-primary">Показать</button>';
 echo '</form>';
-
-if ($DBG_FIN) {
-  $base = 'menu.php?page=finance&d='.urlencode($day).'&domain_id='.urlencode((string)$domain_id).'&dbg=1';
-  echo '<div class="small-muted" style="margin:-4px 0 10px 0">';
-  echo 'DEBUG: <b>ON</b> | ';
-  echo '<a class="btn" href="'.$base.'&force_pause=1">force_pause</a> ';
-  echo '<a class="btn" href="'.$base.'&force_act=1">force_act</a> ';
-  echo '<a class="btn" href="'.$base.'&force_pause=1&cid=878062">force_pause+cid</a>';
-  echo '</div>';
-}
 
 $dom_map = [];
 /* Клики за последний час и фактически уплаченная цена клика за сегодня.
@@ -632,190 +611,9 @@ if (trim($KADAM_BEARER_OVERRIDE) !== '') {
  * Set to true to restore the old behaviour. The status table below still renders;
  * only the automatic transitions and the Kadam pause/activate calls are skipped.
  */
-const AUTO_MODE_ENABLED = false;
 
 $AUTO_STOP_LOSS = -0.10;      // <= -0.10$ => STOP
 $AUTO_RESUME_PROFIT = 0.00;   // >  0.00$ => WORK
-
-$transitions_log = [];
-$transitions_raw = [];
-
-// mapping debug
-if ($DBG_FIN) {
-  $dbgLines = [];
-  foreach ($domains as $d) {
-    $did = (int)$d['id'];
-    if ($domain_id > 0 && $did !== $domain_id) continue;
-    $dom = (string)($dom_map[$did] ?? '');
-    $st  = (string)($domain_status[$did] ?? 'WORK');
-    $sp  = (float)($cost_by_domain[$did] ?? 0.0);
-    $rv  = (float)($rev_by_domain[$did] ?? 0.0);
-    $pf  = $rv - $sp;
-    $cids = $kadam_campaigns_by_domain[$did] ?? [];
-    $bearer_present = isset($kadam_bearer_by_domain[$did]) && trim((string)$kadam_bearer_by_domain[$did]) !== '';
-    $dbgLines[] = "{$dom} status={$st} profit=".number_format($pf,6,'.','')." kadam_cids=[".implode(',',$cids)."] bearer=".($bearer_present?'yes':'NO');
-  }
-  echo '<div class="glass" style="margin:10px 0">';
-  echo '<h4>🔎 DEBUG mapping</h4>';
-  echo '<pre style="margin:0;white-space:pre-wrap;font-size:12px">'.h(implode("\n",$dbgLines)).'</pre>';
-  echo '</div>';
-}
-
-foreach ($domains as $d) {
-  $did = (int)$d['id'];
-  if ($domain_id > 0 && $did !== $domain_id) continue;
-
-  $dom = (string)($dom_map[$did] ?? '');
-  if ($dom === '') continue;
-
-  $sp = (float)($cost_by_domain[$did] ?? 0.0);
-  $rv = (float)($rev_by_domain[$did] ?? 0.0);
-  $profit = $rv - $sp;
-
-  $cur = $domain_status[$did] ?? 'WORK';
-  $next = $cur;
-
-  if (AUTO_MODE_ENABLED) {
-    if ($cur === 'WORK' && $profit <= $AUTO_STOP_LOSS) $next = 'STOP';
-    elseif ($cur === 'STOP' && $profit > $AUTO_RESUME_PROFIT) $next = 'WORK';
-  }
-
-  $bearer = (string)($kadam_bearer_by_domain[$did] ?? '');
-  $cids   = $kadam_campaigns_by_domain[$did] ?? [];
-
-  // manual override (like your curl)
-  if ($MANUAL_CID > 0) $cids = [$MANUAL_CID];
-
-  // transition action
-  if ($next !== $cur) {
-    $reason = "auto profit=".number_format($profit, 6, '.', '');
-
-    // update status in crm_domains (safe even if columns missing -> just ignore failure)
-    @db_exec($db, "
-      UPDATE crm_domains
-      SET finance_mode=?, finance_mode_changed_at=NOW(), finance_mode_reason=?
-      WHERE id=?
-    ", [$next, $reason, $did]);
-
-    $domain_status[$did] = $next;
-
-    if ($next === 'STOP') {
-      if (!$cids) {
-        log_action($transitions_log, $transitions_raw,
-          "STOP {$dom}: SKIP no campaignIds profit=".number_format($profit, 6, '.', ''),
-          ['dom'=>$dom,'profit'=>$profit,'cids'=>$cids,'bearer_present'=>($bearer!=='')]
-        );
-      } else {
-        $r = kadam_pause_campaigns($bearer, $cids);
-        log_action($transitions_log, $transitions_raw,
-          "STOP {$dom}: ".($r['ok'] ? 'OK' : 'FAIL')." http=".($r['res']['http'] ?? 0)." success=".((int)($r['success'] ?? 0))." profit=".number_format($profit, 6, '.', ''),
-          ['dom'=>$dom,'profit'=>$profit,'pause'=>$r,'bearer_present'=>($bearer!=='')]
-        );
-      }
-
-      // TG notify STOP (always, even if API failed)
-      $cidTxt = $cids ? implode(',', array_map('intval',$cids)) : '—';
-      $tgText =
-        "🛑 <b>STOP</b>\n".
-        "<b>{$dom}</b>\n".
-        "Причина: <code>profit ".number_format($profit, 6, '.', '')." <= ".number_format($AUTO_STOP_LOSS,2,'.','')."</code>\n".
-        "Spend: <code>".tg_m($sp,6)."</code>\n".
-        "Rev: <code>".tg_m($rv,6)."</code>\n".
-        "Profit: <code>".tg_m($profit,6)."</code>\n".
-        "campaignIds: <code>{$cidTxt}</code>\n".
-        "Day: <code>{$day}</code>";
-      $tgRes = tg_send($tgToken, $tgChat, $tgText);
-      if ($DBG_FIN) log_action($transitions_log, $transitions_raw, "TG STOP {$dom}: ".($tgRes['ok']?'OK':'FAIL')." http=".($tgRes['http']??0), ['tg'=>$tgRes]);
-
-    } else { // WORK
-      $resetUrl = 'https://' . $dom . '/cmd/menu.php?page=campaign_851694&reset=1&apply=1';
-      $g = http_get_url($resetUrl, 12);
-
-      if (!$cids) {
-        log_action($transitions_log, $transitions_raw,
-          "WORK {$dom}: reset_apply={$g['code']} SKIP no campaignIds profit=".number_format($profit, 6, '.', ''),
-          ['dom'=>$dom,'profit'=>$profit,'reset'=>$g,'cids'=>$cids,'bearer_present'=>($bearer!=='')]
-        );
-      } else {
-        $r = kadam_activate_campaigns($bearer, $cids);
-        log_action($transitions_log, $transitions_raw,
-          "WORK {$dom}: reset_apply={$g['code']} ".($r['ok'] ? 'OK' : 'FAIL')." http=".($r['res']['http'] ?? 0)." success=".((int)($r['success'] ?? 0))." profit=".number_format($profit, 6, '.', ''),
-          ['dom'=>$dom,'profit'=>$profit,'reset'=>$g,'activate'=>$r,'bearer_present'=>($bearer!=='')]
-        );
-      }
-
-      // TG notify WORK
-      $cidTxt = $cids ? implode(',', array_map('intval',$cids)) : '—';
-      $tgText =
-        "✅ <b>WORK</b>\n".
-        "<b>{$dom}</b>\n".
-        "Причина: <code>profit ".number_format($profit, 6, '.', '')." > ".number_format($AUTO_RESUME_PROFIT,2,'.','')."</code>\n".
-        "Spend: <code>".tg_m($sp,6)."</code>\n".
-        "Rev: <code>".tg_m($rv,6)."</code>\n".
-        "Profit: <code>".tg_m($profit,6)."</code>\n".
-        "campaignIds: <code>{$cidTxt}</code>\n".
-        "Day: <code>{$day}</code>";
-      $tgRes = tg_send($tgToken, $tgChat, $tgText);
-      if ($DBG_FIN) log_action($transitions_log, $transitions_raw, "TG WORK {$dom}: ".($tgRes['ok']?'OK':'FAIL')." http=".($tgRes['http']??0), ['tg'=>$tgRes]);
-    }
-  }
-
-  // ---- FORCE re-apply actions (even without transition) ----
-  $stNow = (string)($domain_status[$did] ?? 'WORK');
-
-  if ($stNow === 'STOP' && $FORCE_PAUSE) {
-    if (!$cids) {
-      log_action($transitions_log, $transitions_raw,
-        "FORCE_PAUSE {$dom}: SKIP no campaignIds",
-        ['dom'=>$dom,'cids'=>$cids,'bearer_present'=>($bearer!=='')]
-      );
-    } else {
-      $r = kadam_pause_campaigns($bearer, $cids);
-      log_action($transitions_log, $transitions_raw,
-        "FORCE_PAUSE {$dom}: ".($r['ok'] ? 'OK' : 'FAIL')." http=".($r['res']['http'] ?? 0)." success=".((int)($r['success'] ?? 0)),
-        ['dom'=>$dom,'pause'=>$r,'bearer_present'=>($bearer!=='')]
-      );
-
-      // TG for FORCE pause (so you see it)
-      $cidTxt = implode(',', array_map('intval', $r['campaignIds'] ?? $cids));
-      $tgText =
-        "⚠️ <b>FORCE_PAUSE</b>\n".
-        "<b>{$dom}</b>\n".
-        "campaignIds: <code>{$cidTxt}</code>\n".
-        "Result: <code>".($r['ok']?'OK':'FAIL')."</code>\n".
-        "HTTP: <code>".((int)($r['res']['http'] ?? 0))."</code>\n".
-        "Day: <code>{$day}</code>";
-      $tgRes = tg_send($tgToken, $tgChat, $tgText);
-      if ($DBG_FIN) log_action($transitions_log, $transitions_raw, "TG FORCE_PAUSE {$dom}: ".($tgRes['ok']?'OK':'FAIL')." http=".($tgRes['http']??0), ['tg'=>$tgRes]);
-    }
-  }
-
-  if ($stNow === 'WORK' && $FORCE_ACT) {
-    if (!$cids) {
-      log_action($transitions_log, $transitions_raw,
-        "FORCE_ACT {$dom}: SKIP no campaignIds",
-        ['dom'=>$dom,'cids'=>$cids,'bearer_present'=>($bearer!=='')]
-      );
-    } else {
-      $r = kadam_activate_campaigns($bearer, $cids);
-      log_action($transitions_log, $transitions_raw,
-        "FORCE_ACT {$dom}: ".($r['ok'] ? 'OK' : 'FAIL')." http=".($r['res']['http'] ?? 0)." success=".((int)($r['success'] ?? 0)),
-        ['dom'=>$dom,'activate'=>$r,'bearer_present'=>($bearer!=='')]
-      );
-
-      $cidTxt = implode(',', array_map('intval', $r['campaignIds'] ?? $cids));
-      $tgText =
-        "⚠️ <b>FORCE_ACT</b>\n".
-        "<b>{$dom}</b>\n".
-        "campaignIds: <code>{$cidTxt}</code>\n".
-        "Result: <code>".($r['ok']?'OK':'FAIL')."</code>\n".
-        "HTTP: <code>".((int)($r['res']['http'] ?? 0))."</code>\n".
-        "Day: <code>{$day}</code>";
-      $tgRes = tg_send($tgToken, $tgChat, $tgText);
-      if ($DBG_FIN) log_action($transitions_log, $transitions_raw, "TG FORCE_ACT {$dom}: ".($tgRes['ok']?'OK':'FAIL')." http=".($tgRes['http']??0), ['tg'=>$tgRes]);
-    }
-  }
-}
 
 /* ---------------- build rows (A/B/C like before) ---------------- */
 $rows = [];
@@ -1352,55 +1150,67 @@ echo '</tr>';
 
 echo '</table>';
 
-/* ---------------- DEBUG bottom ---------------- */
-if ($DBG_FIN) {
-  echo '<div class="glass" style="margin:12px 0">';
-  echo '<h4>🪵 DEBUG stop/work</h4>';
-
-  echo '<div class="small-muted" style="margin-bottom:8px">';
-  echo 'dbg=1 | force_pause='.(int)$FORCE_PAUSE.' | force_act='.(int)$FORCE_ACT.' | cid='.(int)$MANUAL_CID;
-  echo '</div>';
-
-  if (!$transitions_log) {
-    echo '<div class="small-muted">Нет событий. (Если хочешь форс как curl — добавь &cid=878062)</div>';
-  } else {
-    echo '<pre style="margin:0;white-space:pre-wrap;font-size:12px">'.h(implode("\n",$transitions_log)).'</pre>';
-  }
-
-  echo '<hr style="border:none;border-top:1px solid rgba(0,0,0,.08);margin:10px 0">';
-  echo '<div class="small-muted" style="margin-bottom:6px">RAW (raw обрезка до 1500 символов)</div>';
-
-  if (!$transitions_raw) {
-    echo '<div class="small-muted">Нет RAW событий.</div>';
-  } else {
-    foreach ($transitions_raw as $x) {
-      $url = '';
-      $raw = '';
-      $err = '';
-
-      if (isset($x['pause']['res']['url'])) $url = (string)$x['pause']['res']['url'];
-      if (isset($x['activate']['res']['url'])) $url = (string)$x['activate']['res']['url'];
-      if (isset($x['tg']['url'])) $url = (string)$x['tg']['url'];
-
-      if (isset($x['pause']['res']['raw'])) $raw = (string)$x['pause']['res']['raw'];
-      if (isset($x['activate']['res']['raw'])) $raw = (string)$x['activate']['res']['raw'];
-      if (isset($x['tg']['raw'])) $raw = (string)$x['tg']['raw'];
-
-      if (isset($x['pause']['res']['err'])) $err = (string)$x['pause']['res']['err'];
-      if (isset($x['activate']['res']['err'])) $err = (string)$x['activate']['res']['err'];
-      if (isset($x['tg']['err'])) $err = (string)$x['tg']['err'];
-
-      echo '<div class="debug-card">';
-      echo '<div style="font-weight:900;margin-bottom:6px">'.h((string)($x['msg'] ?? 'event')).'</div>';
-      if ($url) echo '<div class="small-muted" style="margin-bottom:6px">'.h($url).'</div>';
-      if ($err) echo '<div class="small-muted" style="margin-bottom:6px;color:#b00">err: '.h($err).'</div>';
-      if ($raw !== '') echo '<pre style="margin:0;white-space:pre-wrap;font-size:12px">'.h(mb_substr($raw, 0, 1500)).'</pre>';
-      else echo '<div class="small-muted">no raw</div>';
-      echo '</div>';
-    }
-  }
-
-  echo '</div>';
+/* ---------------- ЕДИНЫЙ КОНТУР ЗАКУПА ---------------- */
+echo '<div id="buy" class="glass" style="margin:14px 0">';
+echo '<h4>🎯 Закуп: статусы РК и управление <span class="small-muted" id="buyFetched"></span></h4>';
+echo '<div id="buyCounts" class="d-flex flex-wrap gap-2 mb-2"></div>';
+echo '<div class="table-responsive"><table class="table table-sm table-striped mb-0" id="buyTable">';
+echo '<thead class="table-light"><tr><th>Домен</th><th>РК</th><th>Статус Kadam</th><th>Гард/тест</th>'
+   . '<th>Spend</th><th>Clicks</th><th>Revenue</th><th>ROI</th><th>Действия</th></tr></thead><tbody>'
+   . '<tr><td colspan="9" class="text-center text-secondary">загрузка…</td></tr></tbody></table></div>';
+echo '<details class="mt-2"><summary>Журнал действий</summary><div id="buyLog" class="small-muted">загрузка…</div></details>';
+echo '</div>';
+?>
+<script>
+const BUY_API = 'api_buy_console.php';
+let BUY_CSRF = '';
+const buyEsc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function buyBadge(text, cls) { return '<span class="badge bg-' + cls + '">' + buyEsc(text) + '</span>'; }
+async function buyLoad() {
+  const list = await fetch(BUY_API + '?action=list').then(r => r.json());
+  if (!list.success) { document.getElementById('buyTable').tBodies[0].innerHTML =
+    '<tr><td colspan="9" class="text-danger">' + buyEsc(list.error) + '</td></tr>'; return; }
+  BUY_CSRF = list.csrf || BUY_CSRF;
+  document.getElementById('buyFetched').textContent = 'обновлено ' + list.fetched_at + ' UTC';
+  const active = list.data.filter(r => r.status === 10 || r.status === 1).length;
+  const paused = list.data.filter(r => r.status === 0).length;
+  const test = list.data.filter(r => r.test_active).length;
+  document.getElementById('buyCounts').innerHTML =
+    buyBadge('Всего ' + list.count, 'secondary') + buyBadge('Активных ' + active, 'success') +
+    buyBadge('Пауза ' + paused, 'warning') + buyBadge('Тест ' + test, 'info');
+  document.getElementById('buyTable').tBodies[0].innerHTML = list.data.map(r => {
+    const cls = (r.status === 10 || r.status === 1) ? 'success' : r.status === 0 ? 'warning' : 'secondary';
+    const g = r.guard || {};
+    const guard = r.test_active ? '🧪 тест до ' + buyEsc(r.test_expires_at)
+      : (!r.api_ok ? 'API недоступен' : (g.off_day ? 'гард off ' + buyEsc(g.off_day) : '—'));
+    return '<tr><td>' + buyEsc(r.domain) + '</td><td>' + r.cid + '</td><td>' +
+      buyBadge(r.status_label, cls) + '</td><td>' + guard + '</td><td>$' + Number(r.spend).toFixed(4) +
+      '</td><td>' + Number(r.clicks).toFixed(0) + '</td><td>$' + Number(r.revenue).toFixed(4) +
+      '</td><td>' + (r.roi === null ? 'н/д' : Number(r.roi).toFixed(1) + '%') + '</td><td>' +
+      '<button class="btn btn-sm btn-outline-success" onclick="buyAct(\'campaign_activate\',' + r.cid + ',' + r.domain_id + ')">▶</button> ' +
+      '<button class="btn btn-sm btn-outline-danger" onclick="buyAct(\'campaign_pause\',' + r.cid + ',' + r.domain_id + ')">⏸</button> ' +
+      '<button class="btn btn-sm btn-outline-info" onclick="buyAct(\'' + (r.test_active ? 'test_off' : 'test_on') + '\',' + r.cid + ',' + r.domain_id + ')">🧪</button> ' +
+      '<a class="btn btn-sm btn-outline-primary" href="menu.php?page=finance_geo&domain_id=' + r.domain_id + '" target="_blank">GEO ↗</a>' +
+      '</td></tr>';
+  }).join('');
+  const log = await fetch(BUY_API + '?action=log&limit=30').then(r => r.json());
+  document.getElementById('buyLog').innerHTML = log.success ? log.data.map(x =>
+    '<div>' + buyEsc(x.ts) + ' · ' + buyEsc(x.actor) + ' · cid=' + x.campaign_id +
+    ' · <b>' + buyEsc(x.action) + '</b> · ' + buyEsc(x.result) +
+    (x.error ? ' · ' + buyEsc(x.error) : '') + '</div>').join('') : 'нет записей';
 }
+async function buyAct(action, cid, did) {
+  if (!confirm(action + ' для РК ' + cid + '?')) return;
+  const fd = new FormData();
+  fd.set('action', action); fd.set('campaign_id', String(cid)); fd.set('domain_id', String(did));
+  fd.set('csrf', BUY_CSRF);
+  if (action === 'test_on') fd.set('hours', '24');
+  const r = await fetch(BUY_API, {method:'POST', body:fd}).then(x => x.json());
+  if (!r.success) alert(r.error || 'ошибка действия');
+  await buyLoad();
+}
+buyLoad();
+</script>
+<?php
 
 echo '</div>'; // wrap

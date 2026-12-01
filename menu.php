@@ -94,7 +94,6 @@ if (!isset($pages[$page])) $page = 'dashboard';
               'traffic_live'  => '⚡ Траф/мин',
               'revenue'       => '📈 Ревенью лайв',
               'geo'           => '🌍 По гео',
-              'finance_debug' => '💰 Финансы (DEB)',
             ],
             'Управление' => [
               'domains'       => '🌐 Домены чеклист',
@@ -103,7 +102,6 @@ if (!isset($pages[$page])) $page = 'dashboard';
               'templates'     => '🎨 Шаблоны',
               'rollout'       => '🚀 Прогресс внедрения',
               'buying'        => '🛒 Закупка трафика',
-              'buy_console'   => '🎛 Единый закуп',
               'cron_jobs'     => '📊 cron_jobs',
             ],
             'Шаблоны сайта' => [
