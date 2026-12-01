@@ -6,6 +6,41 @@ final class BuyDataSnapshot
 {
   private const STATUSES = ['ok', 'partial', 'stale', 'missing', 'error', 'unknown'];
 
+  /** Resolve exact registry ownership before building a campaign-scoped request. */
+  public static function resolveCampaignScope(int $domainId, int $campaignId, array $registry): array
+  {
+    $rows = [];
+    foreach ($registry as $row) {
+      if (!is_array($row)) continue;
+      $did = filter_var($row['domain_id'] ?? null, FILTER_VALIDATE_INT);
+      $cid = filter_var($row['campaign_id'] ?? null, FILTER_VALIDATE_INT);
+      if ($did === false || $did <= 0 || $cid === false || $cid <= 0) continue;
+      $rows[$did . '|' . $cid] = ['domain_id' => $did, 'campaign_id' => $cid];
+    }
+    $rows = array_values($rows);
+
+    if ($campaignId > 0) {
+      foreach ($rows as $row) {
+        if ($row['campaign_id'] !== $campaignId) continue;
+        if ($domainId > 0 && $row['domain_id'] !== $domainId) {
+          throw new InvalidArgumentException('campaign does not belong to requested domain');
+        }
+        return ['type' => 'campaign', 'domain_id' => $row['domain_id'], 'campaign_id' => $row['campaign_id']];
+      }
+      throw new InvalidArgumentException('campaign not in enabled registry');
+    }
+
+    if ($domainId > 0) {
+      $matches = array_values(array_filter($rows, static fn($row) => $row['domain_id'] === $domainId));
+      if (count($matches) !== 1) {
+        throw new InvalidArgumentException($matches ? 'domain has multiple enabled campaigns; campaign_id required' : 'domain has no enabled campaign');
+      }
+      return ['type' => 'campaign', 'domain_id' => $matches[0]['domain_id'], 'campaign_id' => $matches[0]['campaign_id']];
+    }
+
+    throw new InvalidArgumentException('domain_id or campaign_id required');
+  }
+
   /** @return array<string,mixed> */
   public static function build(array $scope, array $window, array $sources, array $metrics): array
   {

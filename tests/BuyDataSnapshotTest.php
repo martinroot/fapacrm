@@ -32,4 +32,19 @@ try {
   BuyDataSnapshot::build(['type'=>'campaign','domain_id'=>57], $window, $sources, $metrics);
   t(false, 'reject campaign scope without campaign id');
 } catch (InvalidArgumentException $e) {}
+$registry = [
+  ['domain_id'=>57,'campaign_id'=>955006],
+  ['domain_id'=>58,'campaign_id'=>948645],
+  ['domain_id'=>57,'campaign_id'=>955007],
+];
+$resolved = BuyDataSnapshot::resolveCampaignScope(57, 955006, $registry);
+t($resolved === ['type'=>'campaign','domain_id'=>57,'campaign_id'=>955006], 'resolve exact campaign/domain mapping');
+try {
+  BuyDataSnapshot::resolveCampaignScope(58, 955006, $registry);
+  t(false, 'reject campaign from another domain');
+} catch (InvalidArgumentException $e) {}
+try {
+  BuyDataSnapshot::resolveCampaignScope(57, 0, $registry);
+  t(false, 'reject ambiguous domain with multiple campaigns');
+} catch (InvalidArgumentException $e) {}
 echo "PASS BuyDataSnapshot\n";
