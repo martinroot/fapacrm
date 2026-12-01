@@ -16,6 +16,7 @@ t($s['suggested_bid'] < $s['cpc_target'], 'overload reduces bid');
 t(BuySuggest::make(['money'=>0,'impressions'=>0,'clicks'=>0,'visitors'=>0], [])['suggested_bid'] === 0.0001, 'minimum bid fallback');
 t(BuySuggest::clamp(9.9, 0.0001, 0.0215) === 0.0215, 'clamp high');
 t(MyBidMcp::validPeriod(30) === true, 'period 30 ok');
-t(MyBidMcp::validPeriod(31) === false, 'period > 32 rejected');
+t(MyBidMcp::validPeriod(32) === true, 'period 32 ok');
+t(MyBidMcp::validPeriod(33) === false, 'period > 32 rejected');
 t(MyBidMcp::validPeriod(0) === false, 'period 0 rejected');
 echo "PASS BuySuggest\n";
