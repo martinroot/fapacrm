@@ -24,6 +24,8 @@ while ($q && ($x = $q->fetch_assoc())) $targets[] = $x;
         <option value="<?= (int)$t['campaign_id'] ?>"><?= $mh($t['domain']) ?> · <?= (int)$t['campaign_id'] ?></option>
       <?php endforeach; ?>
     </select>
+    <label class="small text-secondary mb-0">EPM &gt;</label>
+    <input id="mbMinEpm" type="number" step="0.001" min="0" class="form-control form-control-sm" style="width:95px" value="0" title="0 = без фильтра" onchange="mbLoad(1)">
     <input id="mbBulkCpc" type="number" step="0.0001" min="0" class="form-control form-control-sm" style="width:110px" value="0.0001" title="ставка для всех стран">
     <button class="btn btn-sm btn-outline-secondary" onclick="mbFillAll()" title="Только заполняет поле CPC, ничего не сохраняет">Заполнить всех</button>
     <select id="mbSort" class="form-select form-select-sm" style="width:135px" onchange="mbRender()">
@@ -72,13 +74,13 @@ function mbMsg(text, ok) {
 async function mbLoad(fresh) {
   try {
     const days = document.getElementById('mbDays').value;
-    const r = await mbFetch(MB_API + '?action=account_geo&days=' + days + '&fresh=' + (fresh ? 1 : 0));
+    const r = await mbFetch(MB_API + '?action=account_geo&days=' + days + '&min_epm=' + encodeURIComponent(document.getElementById('mbMinEpm').value) + '&fresh=' + (fresh ? 1 : 0));
     if (!r.success) throw new Error(r.error || 'account_geo');
     MB_CSRF = r.csrf || MB_CSRF;
     MB_ROWS = r.countries || [];
     MB_CPC = {};
     mbRender();
-    document.getElementById('mbMeta').textContent = r.from + '…' + r.to + ' · стран ' + MB_ROWS.length;
+    document.getElementById('mbMeta').textContent = r.from + '…' + r.to + ' · стран ' + MB_ROWS.length + ' · EPM>' + document.getElementById('mbMinEpm').value;
   } catch (e) { mbMsg('Ошибка загрузки: ' + e.message, false); }
 }
 function mbRender() {
