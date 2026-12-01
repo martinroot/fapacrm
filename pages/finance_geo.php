@@ -378,7 +378,8 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
   <th>Страна</th><th title="ставка Kadam — можно скорректировать">Ставка Kadam</th><th>Расчёт CPC</th><th>Реклам/юзер</th><th>✓</th><th>Показы</th><th>Клики Kadam</th>
   <th>Расход Kadam</th><th>ROI Kadam</th><th>Наши клики</th><th>Наш расход</th>
   <th>JS-живые</th><th>Доход по стране</th>
-  <th title="spend / показы Kadam × 1000">CPM $</th>
+  <th title="спенд / клики Kadam">CPC $</th>
+  <th title="CPC × 1000">CPM $</th>
   <th title="доход / показы монетизации × 1000">EPM $</th>
   <th title="доход − расход Kadam">Profit $</th>
   <th title="profit / расход Kadam × 100">ROI $</th>
@@ -387,7 +388,7 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
 </thead>
 <tbody>
 <?php if (!$rows): ?>
-  <tr><td colspan="18" class="text-center text-secondary">Нет данных за <?= fg_h($day) ?> — проверь статус РК и API Kadam.</td></tr>
+  <tr><td colspan="19" class="text-center text-secondary">Нет данных за <?= fg_h($day) ?> — проверь статус РК и API Kadam.</td></tr>
 <?php endif; ?>
 <?php $sumRev = 0.0; $sumMonImpr = 0.0; foreach ($rows as $cc => $r):
   $bid = null;
@@ -405,7 +406,8 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
   if ($r['our_clicks'] > 0 && !$hasRev) $signals[] = fg_badge('нет geo-дохода', 'secondary');
   $monImpr = (int)($mybidImprByCc[$r['cc']] ?? 0);
   if ($monImpr <= 0) $monImpr = (float)$r['k_views'];
-  $cpm = $r['k_views'] > 0 ? $r['k_spend'] / $r['k_views'] * 1000 : 0.0;
+  $cpc = $r['k_clicks'] > 0 ? $r['k_spend'] / $r['k_clicks'] : 0.0;
+  $cpm = $cpc * 1000;
   $epm = $monImpr > 0 ? $revCountry / $monImpr * 1000 : 0.0;
   $profit = $revCountry - $r['k_spend'];
   $roi = $r['k_spend'] > 0 ? $profit / $r['k_spend'] * 100 : null;
@@ -427,6 +429,7 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
   <td>$<?= fg_num($r['our_cost'], 4) ?></td>
   <td><?= (int)$r['our_live'] ?></td>
   <td><?= $hasRev ? '$' . fg_num($revCountry, 4) . ' <span class="text-secondary small">' . fg_h($revSrc) . '</span>' : '<span class="text-secondary" title="нет geo-атрибуции ни из MyBid, ни из Takoloco">н/д</span>' ?></td>
+  <td>$<?= fg_num($cpc, 6) ?></td>
   <td>$<?= fg_num($cpm, 4) ?></td>
   <td>$<?= fg_num($epm, 4) ?></td>
   <td style="color:<?= $profit < 0 ? '#b00' : '#080' ?>"><?= $profit < 0 ? '−' : '' ?>$<?= fg_num(abs($profit), 4) ?></td>
@@ -440,7 +443,8 @@ function fg_badge(string $text, string $cls = 'secondary'): string {
 <th>$<?= fg_num($kTotalSpend, 4) ?></th><th></th><th><?= (int)$ourTotalClicks ?></th>
 <th>$<?= fg_num($ourTotalCost, 4) ?></th><th></th>
 <th>$<?= fg_num($domainRev, 4) ?> <span class="text-secondary small">весь домен, без geo</span></th>
-<th>$<?= fg_num($kTotalViews > 0 ? $kTotalSpend / $kTotalViews * 1000 : 0, 4) ?></th>
+<th>$<?= fg_num($kTotalClicks > 0 ? $kTotalSpend / $kTotalClicks : 0, 6) ?></th>
+<th>$<?= fg_num($kTotalClicks > 0 ? ($kTotalSpend / $kTotalClicks) * 1000 : 0, 4) ?></th>
 <th>$<?= fg_num($sumMonImpr > 0 ? $sumRev / $sumMonImpr * 1000 : 0, 4) ?></th>
 <th style="color:<?= $sumRev - $kTotalSpend < 0 ? '#b00' : '#080' ?>"><?= $sumRev - $kTotalSpend < 0 ? '−' : '' ?>$<?= fg_num(abs($sumRev - $kTotalSpend), 4) ?></th>
 <th><?= $kTotalSpend > 0 ? fg_num(($sumRev - $kTotalSpend) / $kTotalSpend * 100, 1) . '%' : '—' ?></th>
