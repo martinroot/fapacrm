@@ -155,7 +155,7 @@ def self_test():
     t = {'expires_at': '2099-01-01 00:00:00', 'criteria': {'max_spend': 0.4, 'min_clicks': 0}}
     assert not eligible(5, 0.20, 0.10, test_mode=t, now_spend=0.2), 'test still active'
     assert eligible(5, 0.20, 0.10, test_mode=t, now_spend=0.5), 'test spend criterion met'
-    assert eligible(1, 0.50, 0.45, min_spend=0.4, max_loss_pct=-20), 'custom thresholds'
+    assert eligible(1, 0.50, 0.45, min_spend=0.4, max_loss_pct=-5), 'custom thresholds'
     print('PASS guard v1 rule: spend>0.2, ROI<0, test criteria, custom thresholds')
 
 
