@@ -9,7 +9,7 @@
 
 - Паблишер = **placement/site**, 16-значный `macrosId`. В трекере — `push.click.token1`.
 - Перед write всегда сверять `click.token1 === row.macrosId` для того же Kadam campaign.
-- Маппинг своих РК (tracker → Kadam): `1290→955610`, `1291→966929`, `1292→966931`.
+- Актуальный реестр — `fapacrm.crm_buy_campaigns` (`domain_id → campaign_id`, 23 РК). Старый пример маппинга `1290→955610`, `1291→966929`, `1292→966931` оставлен ниже только для истории push-схемы.
 - `click.token2` = click ID у паблишера, `token3` = GEO.
 
 ## Методы
@@ -35,8 +35,8 @@ rolling **90 дней**, `clicks > 200` (строго), `SUM(cpc) > 0`, `ROI < 0
 
 ## Процедура (порядок обязателен)
 
-1. Одна единственная writer-задача с локом, каждые 15 мин; убедись, что legacy `auto/module19.php`, `module23.php` не пишут (старый API мёртв).
-2. Агрегируй `click.token1` по `camp_id` за 90 дней в MSK (`SET SESSION time_zone='+03:00'`).
+1. Writer-задача поднимается **только по явной команде оператора**, одна копия с локом; штатные cron.d без проверки не трогать. Legacy `auto/module19.php`, `module23.php` не пишут (старый API мёртв).
+2. Агрегируй `clicks.c1` (это `macrosId`, `c2 = click_id`) поampaign_id за 90 дней в MSK (`SET SESSION time_zone='+03:00'`); для CRM — `fapacrm.crm_buy_campaigns`.
 3. Для каждого кандидата `POST /stats/sites` (`view=all`, точный `searchQuery`) → требуй `macrosId === token1`.
 4. `POST /stats/sites/block` батчами ≤500 zones.
 5. Readback: `POST /stats/sites` (`view=blacklist`) → `isInBlackList=true`. Только после этого upsert `push.black_list_ts` (`pub_name=macrosId`, `source_id`, tracker `camp_id`, `status_api=1`) — Source: badge BL в `page/all_pubs.php`.
@@ -45,7 +45,7 @@ rolling **90 дней**, `clicks > 200` (строго), `SUM(cpc) > 0`, `ROI < 0
 
 ## Скрипт
 
-`/home/main/kadam-publishers-v1.php` — самодостаточный PHP 8.3, без секретов в коде.
+`/home/dagi/work/fapacrm-repo/tools/kadam-publishers-v1.php` (прод: `/root/kadam-publishers-v1.php`) — PHP 8.3, без секретов в коде.
 
 ```
 php kadam-publishers-v1.php --self-test
@@ -58,7 +58,7 @@ php kadam-publishers-v1.php --block --camp=1290 --kadam=955610 --zones=ID,ID --a
 php kadam-publishers-v1.php --unblock --camp=1290 --kadam=955610 --zones=ID,ID --apply
 ```
 
-Токен: env `KADAM_BEARER` → `--token-file=PATH` → локальная CRM `fapacrm.crm_cron_jobs` (`connector='kadam_cost'`). БД: env/флаги `--db-host --db-user --db-pass --db-name` (по умолчанию localhost/root/push). Лок: `/var/lock/kadam-publisher-blacklist-v1.lock`. Лог: `--log=/path`.
+Токен: env `KADAM_BEARER` → `--token-file=PATH` → локальная CRM `fapacrm.crm_cron_jobs` (`connector='kadam_cost'`). БД: env/флаги `--db-host --db-user --db-pass --db-name` (для текущего контура — localhost/fapacrm; значения берутся из защищённого конфига). Лок: `/var/lock/kadam-publisher-blacklist-v1.lock`. Лог: `--log=/path`.
 
 Без `--apply` все режимы только читают/печатают `DRY`. `--block` требует mapping `campaings.source_campaing_id == Kadam ID`; UI-отметка пишется только после API readback.
 

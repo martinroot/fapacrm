@@ -20,7 +20,9 @@
 
 ## Документация
 
-- [docs/autobuy-control.md](docs/autobuy-control.md) — единая инструкция по контуру автозакупа: страницы, API, метрики, гард, JS-трекинг, деплой и Known issues.
+- [docs/autobuy-control.md](docs/autobuy-control.md) — единая инструкция по контуру автозакупа: страницы, API, метрики, гард, JS-трекинг, деплой и ограничения.
+- [docs/kadam-publishers-methods.md](docs/kadam-publishers-methods.md) — Kadam v1: методы `/stats/sites`, блок/разблок, аудит.
+- [docs/takoloco-install.md](docs/takoloco-install.md) — установка TacoLoco push на клоны.
 
 ## Безопасность
 
