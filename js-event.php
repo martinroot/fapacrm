@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 /** Центральный приём JS-событий с доменов, у которых сайт не на этом сервере. */
-require_once __DIR__ . '/fapacrm/config.php';
+require_once __DIR__ . '/../fapacrm/config.php';
 header('Content-Type: application/json; charset=utf-8');
 header('Access-Control-Allow-Origin: *');
 header('Access-Control-Allow-Headers: Content-Type');
