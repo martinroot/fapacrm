@@ -36,7 +36,7 @@ rolling **90 дней**, `clicks > 200` (строго), `SUM(cpc) > 0`, `ROI < 0
 ## Процедура (порядок обязателен)
 
 1. Writer-задача поднимается **только по явной команде оператора**, одна копия с локом; штатные cron.d без проверки не трогать. Legacy `auto/module19.php`, `module23.php` не пишут (старый API мёртв).
-2. Агрегируй `clicks.c1` (это `macrosId`, `c2 = click_id`) поampaign_id за 90 дней в MSK (`SET SESSION time_zone='+03:00'`); для CRM — `fapacrm.crm_buy_campaigns`.
+2. Агрегируй `clicks.c1` (это `macrosId`, `c2 = click_id`) по campaign_id за 90 дней в MSK (`SET SESSION time_zone='+03:00'`); для CRM — `fapacrm.crm_buy_campaigns`.
 3. Для каждого кандидата `POST /stats/sites` (`view=all`, точный `searchQuery`) → требуй `macrosId === token1`.
 4. `POST /stats/sites/block` батчами ≤500 zones.
 5. Readback: `POST /stats/sites` (`view=blacklist`) → `isInBlackList=true`. Только после этого upsert `push.black_list_ts` (`pub_name=macrosId`, `source_id`, tracker `camp_id`, `status_api=1`) — Source: badge BL в `page/all_pubs.php`.

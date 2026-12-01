@@ -11,7 +11,7 @@ INSERT INTO ad_block_pages(block_id,page_key)
 SELECT id,'all' FROM ad_blocks WHERE name='Tacoloco_push';
 ```
 
-Без строки в `ad_block_pages` рендерер `hp_render_ad_blocks()`block не выводит. Перед UPDATE: `mysqldump <db> ad_blocks > /root/backup-adblocks-<domain>-<ts>.sql`.
+Без строки в `ad_block_pages` рендерер `hp_render_ad_blocks()` block не выводит. Перед UPDATE: `mysqldump <db> ad_blocks > /root/backup-adblocks-<domain>-<ts>.sql`.
 
 Проверка: `curl -sL https://<domain>/ | grep -o 'ps.js?id=[A-Za-z0-9_-]*'` → ExternalID домена.
 
