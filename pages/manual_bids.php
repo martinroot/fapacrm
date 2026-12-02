@@ -185,6 +185,14 @@ function mbRender() {
   const key = v => mode === 'epm' ? (v.epm === null ? -1 : Number(v.epm))
     : mode === 'money' ? Number(v.money || 0) : mode === 'clicks' ? Number(v.kadam_clicks || 0) : Number(v.impressions || 0);
   const rows = [...MB_VISIBLE_ROWS].sort((a, b) => key(b) - key(a));
+  const allEpm = MB_ROWS.filter(x => x.epm !== null && Number.isFinite(Number(x.epm))).map(x => Number(x.epm));
+  const maxEpm = allEpm.length ? Math.max(...allEpm) : null;
+  const scopeLabel = document.getElementById('mbScope').value === 'account' ? 'всего аккаунта' : 'выбранной РК';
+  const emptyText = MB_ROWS.length === 0
+    ? 'нет данных для выбранного источника'
+    : (minEpm > 0 && maxEpm !== null
+      ? 'нет стран с EPM > ' + minEpm + '; максимум EPM в ' + scopeLabel + ' = ' + maxEpm.toFixed(4) + '. Снизь порог или переключи источник.'
+      : 'нет данных после фильтра');
   const cpcAttrs = MB_CAP === null ? 'step="0.0001" min="0"' : 'step="0.000001" min="0.000101" max="' + Number(MB_CAP).toFixed(6) + '"';
   document.getElementById('mbBody').innerHTML = rows.map(x =>
     '<tr><td><b>' + mbEsc(x.cc) + '</b></td><td class="text-end">' + Number(x.days).toFixed(0) +
@@ -195,7 +203,7 @@ function mbRender() {
     '</td><td class="text-end">' + (x.epm === null ? 'н/д' : '$' + Number(x.epm).toFixed(4)) +
     '</td><td class="text-end">' + (x.epc === null ? 'н/д' : '$' + Number(x.epc).toFixed(6)) +
     '</td><td class="text-end"><input type="number" ' + cpcAttrs + ' class="form-control form-control-sm mb-cpc" style="width:115px" data-cc="' + mbEsc(x.cc) + '" value="' + mbEsc(MB_CPC[x.cc] || '0.0000') + '" oninput="MB_CPC[this.dataset.cc]=this.value"></td></tr>').join('') ||
-    '<tr><td colspan="9" class="text-center text-secondary">нет данных по выбранной РК</td></tr>';
+    '<tr><td colspan="9" class="text-center text-secondary">' + mbEsc(emptyText) + '</td></tr>';
 }
 function mbFillAll() {
   const v = document.getElementById('mbBulkCpc').value;

@@ -8,4 +8,5 @@ mbflu_ok(str_contains($src, "req_str('min_epm'"), 'manual bids reads min_epm fro
 mbflu_ok(str_contains($src, "req_str('sort'"), 'manual bids reads sort from URL');
 mbflu_ok(str_contains($src, "req_str('bulk_cpc'"), 'manual bids reads bulk_cpc from URL');
 mbflu_ok(str_contains($src, 'min_epm=') && str_contains($src, 'sort=') && str_contains($src, 'bulk_cpc='), 'filter URL carries all controls');
+mbflu_ok(str_contains($src, 'максимум EPM'), 'empty state explains why filter hides rows');
 echo "PASS ManualBidFilterUrl\n";
