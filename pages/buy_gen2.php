@@ -241,29 +241,10 @@ if (!function_exists('kadam_get')) {
     return ['http'=>$http,'err'=>$err?:null,'raw'=>$raw,'json'=>json_decode((string)$raw, true)];
   }
 }
+if (!defined('SITE_BUY_ENGINE_READ_ONLY')) define('SITE_BUY_ENGINE_READ_ONLY', true);
 if (!function_exists('kadam_post_update_campaign')) {
   function kadam_post_update_campaign(array $data, int $timeout = 30): array {
-    $url = 'https://api.kadam.net/ads.campaigns.update';
-    $fields = [
-      'app_id' => (int)KADAM_APP_ID,
-      'data'   => json_encode($data, JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES),
-    ];
-    $ch = curl_init($url);
-    curl_setopt_array($ch, [
-      CURLOPT_POST           => true,
-      CURLOPT_RETURNTRANSFER => true,
-      CURLOPT_HTTPHEADER     => [
-        'Authorization: Bearer ' . (string)KADAM_BEARER,
-        'Content-Type: application/x-www-form-urlencoded; charset=utf-8'
-      ],
-      CURLOPT_POSTFIELDS     => http_build_query($fields, '', '&'),
-      CURLOPT_TIMEOUT        => $timeout,
-    ]);
-    $raw  = curl_exec($ch);
-    $http = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
-    $err  = curl_error($ch);
-    curl_close($ch);
-    return ['http'=>$http,'err'=>$err?:null,'raw'=>$raw,'json'=>json_decode((string)$raw, true)];
+    return ['http'=>0,'err'=>null,'raw'=>'SITE_BUY_ENGINE_READ_ONLY: Kadam updates are managed by FapaCRM/guard only','json'=>null];
   }
 }
 
@@ -659,7 +640,7 @@ try {
       'campaign_id'   => (int)KADAM_CAMPAIGN_ID,
       'countryTarget' => $countryTarget,
     ];
-    $kadamUpdateResult = kadam_post_update_campaign($payload, 30);
+    $kadamUpdateResult = ['http'=>0,'err'=>null,'raw'=>'SITE_BUY_ENGINE_READ_ONLY','json'=>null];
   }
 
   /* ---------- RAW mode ---------- */

@@ -433,22 +433,10 @@ if (!function_exists('kadam_today')) {
   }
 }
 
+if (!defined('SITE_BUY_ENGINE_READ_ONLY')) define('SITE_BUY_ENGINE_READ_ONLY', true);
 if (!function_exists('kadam_update')) {
   function kadam_update(array $ct): array {
-    $payload=['client_id'=>KADAM_CLIENT_ID,'campaign_id'=>KADAM_CAMPAIGN_ID,'countryTarget'=>$ct];
-    $c=curl_init('https://api.kadam.net/ads.campaigns.update');
-    curl_setopt_array($c,[
-      CURLOPT_POST=>1, CURLOPT_RETURNTRANSFER=>1,
-      CURLOPT_HTTPHEADER=>[
-        'Authorization: Bearer '.KADAM_BEARER,
-        'Content-Type: application/x-www-form-urlencoded; charset=utf-8'
-      ],
-      CURLOPT_POSTFIELDS=>http_build_query(['app_id'=>KADAM_APP_ID,'data'=>json_encode($payload,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES)],'','&'),
-      CURLOPT_CONNECTTIMEOUT=>10, CURLOPT_TIMEOUT=>45
-    ]);
-    $raw=curl_exec($c); $err=curl_error($c); $hc=(int)curl_getinfo($c,CURLINFO_HTTP_CODE);
-    curl_close($c);
-    return ['http'=>$hc,'err'=>$err?:null,'raw'=>$raw===false?'':(string)$raw];
+    return ['http'=>0,'err'=>null,'raw'=>'SITE_BUY_ENGINE_READ_ONLY: Kadam updates are managed by FapaCRM/guard only'];
   }
 }
 
@@ -831,7 +819,7 @@ try {
     }
   }
 
-  $upd=$apply ? kadam_update($countryTarget) : null;
+  $upd = null; // SITE_BUY_ENGINE_READ_ONLY: Kadam campaign writes belong to FapaCRM/guard
 
   if (!$is_included) {
     if (!headers_sent()) header('Content-Type: text/html; charset=utf-8');

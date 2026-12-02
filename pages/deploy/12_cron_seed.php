@@ -142,9 +142,9 @@ $u = $add_if($u,'key',$cronKey);
 $jobs[] = ['title'=>'Publishers BL -> Kadam','url'=>$u,'min'=>60,'tmo'=>60];
 
 // 2) Kadam GEO engine
-$u = $siteUrl."/cmd/menu.php?page=campaign_851694&cron=1&apply=1&sync=1";
+$u = $siteUrl."/cmd/menu.php?page=campaign_851694&cron=1&sync=1";
 $u = $add_if($u,'token',$cronToken);
-$jobs[] = ['title'=>'Kadam GEO engine (851694)','url'=>$u,'min'=>5,'tmo'=>60];
+$jobs[] = ['title'=>'Kadam GEO engine (851694, read-only)','url'=>$u,'min'=>5,'tmo'=>60];
 
 // 3) Finance daily
 $u = $siteUrl."/cmd/menu.php?page=finance_daily&cron=1&action=update_range&days=14";

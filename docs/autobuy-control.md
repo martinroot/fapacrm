@@ -169,3 +169,13 @@ Production inventory (read-only; cron-файлы не менялись): `/etc/c
 - `POST /campaigns` с `perPage=500` забирает все ~385 кампаний аккаунта одним запросом — это текущий способ get-списка.
 - `filters.campaignId` у Kadam только одиночный, поэтому фильтрация по нашим 23 РК делается локально.
 - CSRF в CRM — поле `_csrf`; curl-проверки POST требуют `-c/-b cookiejar`.
+
+---
+
+## 10. Сайтовый движок закупки больше не управляет доменами
+
+- Единственный источник управления закупкой — FapaCRM + `tools/kadam-buy-guard-v1.py`. Генераторы `pages/mvp_buy_gen.php` и `pages/buy_gen2.php` больше не встраивают `ads.campaigns.update`: функция обновления заменена на no-op с маркером `SITE_BUY_ENGINE_READ_ONLY`, а вызов на `apply` отключён.
+- `pages/deploy/12_cron_seed.php` больше не ставит `apply=1` в опрос `campaign_851694`: страница остаётся только для чтения/отчёта.
+- Все 23 развёрнутых файлов `/var/www/*/cmd/pages/campaign_851694.php` пропатчены и проверены: `SITE_BUY_ENGINE_READ_ONLY=23`, `ads.campaigns.update=0`, старый apply-вызов=`0`, `php -l` — 23/23 OK. Бэкап оригиналов и манифест с SHA-256: `/home/dagi/.hermes/backups/site-engine-readonly-20261202T085610Z/`.
+- Проверка репозитория: `php tests/SiteEngineReadOnlyTest.php`. Откат развёрнутых файлов — `python3 tools/disable-site-buy-engine.py --rollback <manifest>`; инструмент и режимы dry-run/apply/verify/rollback лежат в репозитории.
+- Старые ID в сайтовом файле (`878060/144900`) остаются историческим артефактом и не используются для управления; адресные коды и CRM-связка `948645` не менялись.
