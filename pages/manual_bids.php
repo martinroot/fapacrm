@@ -17,6 +17,8 @@ $sort = req_str('sort', 'impressions');
 if (!in_array($sort, ['impressions', 'clicks', 'money', 'epm'], true)) $sort = 'impressions';
 $bulkCpcRaw = req_str('bulk_cpc', '0.0001');
 $bulkCpc = is_numeric($bulkCpcRaw) ? (float)$bulkCpcRaw : 0.0001;
+$scopeMode = req_str('scope', 'campaign');
+if (!in_array($scopeMode, ['campaign', 'account'], true)) $scopeMode = 'campaign';
 
 $targets = [];
 $q = $db->query("SELECT d.id, d.domain, c.campaign_id FROM crm_domains d
@@ -46,6 +48,11 @@ if ($requestedCampaignId === 0 && count($domainMatches) === 1) [$selectedCid,$se
         <option value="<?= (int)$t['campaign_id'] ?>" data-domain-id="<?= (int)$t['id'] ?>" <?= $selectedCid === (int)$t['campaign_id'] ? 'selected' : '' ?>><?= $mh($t['domain']) ?> · <?= (int)$t['campaign_id'] ?></option>
       <?php endforeach; ?>
     </select>
+    <label class="small mb-0">Данные:</label>
+    <select id="mbScope" class="form-select form-select-sm" style="width:230px" onchange="mbLoad(1)">
+      <option value="campaign" <?= $scopeMode === 'campaign' ? 'selected' : '' ?>>РК / домен</option>
+      <option value="account" <?= $scopeMode === 'account' ? 'selected' : '' ?>>Весь аккаунт → apply к РК</option>
+    </select>
     <label class="small text-secondary mb-0">EPM &gt;</label>
     <input id="mbMinEpm" type="number" step="0.001" min="0" class="form-control form-control-sm" style="width:95px" value="<?= $mh(number_format($minEpm, 3, '.', '')) ?>" title="0 = без фильтра" onchange="mbLoad(1)">
     <input id="mbBulkCpc" type="number" step="0.0001" min="0" class="form-control form-control-sm" style="width:110px" value="<?= $mh(number_format($bulkCpc, 6, '.', '')) ?>" title="ставка для всех стран">
@@ -62,7 +69,7 @@ if ($requestedCampaignId === 0 && count($domainMatches) === 1) [$selectedCid,$se
     <span class="small text-secondary" id="mbMeta"></span>
   </div>
   <div class="card-body p-2">
-    <div class="alert alert-light border small mb-2">
+    <div class="alert alert-light border small mb-2" id="mbSourceNote">
       Введи CPC вручную. Строки с <b>CPC = 0.0000</b> пропускаются и никуда не сохраняются. Остальные — в Kadam через
       <code>validate → PUT /campaigns/{id}/update → activate</code>, с бэкапом и записью в журнал. Статистика слева — из MyBid/Kadam за период.
     </div>
@@ -102,9 +109,11 @@ function mbReloadWithFilter() {
   const minEpm = document.getElementById('mbMinEpm').value;
   const sort = document.getElementById('mbSort').value;
   const bulk = document.getElementById('mbBulkCpc').value;
+  const scope = document.getElementById('mbScope').value;
   location.href = 'menu.php?page=manual_bids&domain_id=' + encodeURIComponent(did) +
     '&campaign_id=' + encodeURIComponent(cid) +
     '&from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to) +
+    '&scope=' + encodeURIComponent(scope) +
     '&min_epm=' + encodeURIComponent(minEpm) +
     '&sort=' + encodeURIComponent(sort) +
     '&bulk_cpc=' + encodeURIComponent(bulk);
@@ -119,26 +128,54 @@ async function mbLoad(fresh) {
     const did = Number(select.selectedOptions[0]?.dataset.domainId || 0);
     if (!cid || !did) { MB_ROWS=[]; mbRender(); document.getElementById('mbMeta').textContent='выбери campaign'; return; }
     if (!from || !to) throw new Error('укажи from и to');
-    const r = await mbFetch(MB_API + '?action=top_countries&domain_id=' + did + '&campaign_id=' + cid + '&from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to) + '&fresh=' + (fresh ? 1 : 0));
-    if (!r.success) throw new Error(r.error || 'campaign country snapshot');
-    MB_CSRF = r.csrf || MB_CSRF;
-    const cap = r.cfg?.max_bid_override;
-    MB_CAP = cap === null || cap === undefined || !Number.isFinite(Number(cap)) ? null : Math.min(0.0002, Number(cap));
-    const bulk = document.getElementById('mbBulkCpc');
-    if (MB_CAP !== null) {
-      bulk.min = '0.000101'; bulk.max = String(MB_CAP); bulk.step = '0.000001';
-      if (!(Number(bulk.value) > 0.0001 && Number(bulk.value) <= MB_CAP)) bulk.value = '';
+    const scope = document.getElementById('mbScope').value;
+    const minEpmValue = document.getElementById('mbMinEpm').value;
+    const setCap = (cap) => {
+      MB_CAP = cap === null || cap === undefined || !Number.isFinite(Number(cap)) ? null : Math.min(0.0002, Number(cap));
+      const bulk = document.getElementById('mbBulkCpc');
+      if (MB_CAP !== null) {
+        bulk.min = '0.000101'; bulk.max = String(MB_CAP); bulk.step = '0.000001';
+        if (!(Number(bulk.value) > 0.0001 && Number(bulk.value) <= MB_CAP)) bulk.value = '';
+      } else {
+        bulk.min = '0'; bulk.removeAttribute('max'); bulk.step = '0.0001';
+      }
+    };
+    let r, src, meta;
+    if (scope === 'account') {
+      const caps = await mbFetch(MB_API + '?action=algorithm&domain_id=' + did + '&campaign_id=' + cid);
+      if (!caps.success) throw new Error(caps.error || 'campaign caps');
+      MB_CSRF = caps.csrf || MB_CSRF;
+      setCap(caps.data?.max_bid_override);
+      r = await mbFetch(MB_API + '?action=account_geo&from=' + encodeURIComponent(from) +
+        '&to=' + encodeURIComponent(to) + '&min_epm=' + encodeURIComponent(minEpmValue) + '&fresh=' + (fresh ? 1 : 0));
+      if (!r.success) throw new Error(r.error || 'account geo');
+      MB_CSRF = r.csrf || MB_CSRF;
+      MB_ROWS = (r.countries || []).map(x => ({
+        cc: x.cc, days: Number(x.days || 0),
+        kadam_clicks: Number(x.clicks ?? x.kadam_clicks ?? 0), js_unique: Number(x.js_unique || 0),
+        impressions: Number(x.impressions || 0), money: Number(x.money || 0),
+        epm: x.epm === null ? null : Number(x.epm), epc: x.epc === null ? null : Number(x.epc),
+        suggested_bid: x.suggested_bid ?? null
+      }));
+      document.getElementById('mbSourceNote').innerHTML = 'Данные <b>всего аккаунта</b> (MyBid+Kadam), применяется только к выбранной РК <b>' + mbEsc(cid) + '</b>. Строки с CPC 0.0000 пропускаются.';
+      meta = r.from + '…' + r.to + ' UTC+03 · аккаунт ' + Number(r.campaigns || 0) + ' РК · стран ' + MB_ROWS.length +
+        ' · min EPM ' + Number(r.min_epm || 0) + ' · apply → ' + cid;
     } else {
-      bulk.min = '0'; bulk.removeAttribute('max'); bulk.step = '0.0001';
+      r = await mbFetch(MB_API + '?action=top_countries&domain_id=' + did + '&campaign_id=' + cid + '&from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to) + '&fresh=' + (fresh ? 1 : 0));
+      if (!r.success) throw new Error(r.error || 'campaign country snapshot');
+      MB_CSRF = r.csrf || MB_CSRF;
+      setCap(r.cfg?.max_bid_override);
+      MB_ROWS = (r.rows || []).map(x => Object.assign({days:Number(r.days || 0)}, x));
+      document.getElementById('mbSourceNote').innerHTML = 'Данные <b>выбранной РК</b>. Строки с <b>CPC = 0.0000</b> пропускаются; остальные — в Kadam через <code>validate → PUT /update → activate</code>.';
+      src = r.snapshot?.sources || {};
+      const srcText = ['kadam','mybid','clicks'].map(k => k + ':' + (src[k]?.status || 'unknown') + (src[k]?.fetched_at ? '@' + src[k].fetched_at : '')).join(' · ');
+      meta = r.from + '…' + r.to + ' UTC+03 · cid ' + cid +
+        ' · стран ' + MB_ROWS.length + ' · JS-ID ' + Number(r.visitors || 0) + ' · ' + srcText +
+        ' · ' + (r.snapshot?.snapshot_id || 'snapshot n/a');
     }
-    MB_ROWS = (r.rows || []).map(x => Object.assign({days:Number(r.days || 0)}, x));
     MB_CPC = {};
     mbRender();
-    const src = r.snapshot?.sources || {};
-    const srcText = ['kadam','mybid','clicks'].map(k => k + ':' + (src[k]?.status || 'unknown') + (src[k]?.fetched_at ? '@' + src[k].fetched_at : '')).join(' · ');
-    document.getElementById('mbMeta').textContent = r.from + '…' + r.to + ' UTC+03 · cid ' + cid +
-      ' · стран ' + MB_ROWS.length + ' · JS-ID ' + Number(r.visitors || 0) + ' · ' + srcText +
-      ' · ' + (r.snapshot?.snapshot_id || 'snapshot n/a');
+    document.getElementById('mbMeta').textContent = meta;
   } catch (e) { mbMsg('Ошибка загрузки: ' + e.message, false); }
 }
 function mbRender() {

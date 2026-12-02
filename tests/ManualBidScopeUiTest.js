@@ -10,9 +10,10 @@ script = script.replace(/<\?=.*?\?>/gs, '""').replace(/\nmbLoad\(0\);\s*$/, '\n'
 const elements = {
   mbFrom: {value:'2026-11-25'}, mbTo:{value:'2026-12-01'},
   mbCid:{value:'955006', selectedOptions:[{dataset:{domainId:'57'}}]},
+  mbScope:{value:'campaign'},
   mbMinEpm:{value:'0'}, mbSort:{value:'impressions'},
   mbBulkCpc:{value:'0.0001',min:'0',step:'0.0001',removeAttribute(){}},
-  mbBody:{innerHTML:''}, mbMeta:{textContent:''}, mbMsg:{innerHTML:''},
+  mbBody:{innerHTML:''}, mbMeta:{textContent:''}, mbMsg:{innerHTML:''}, mbSourceNote:{innerHTML:''},
 };
 const requests=[];
 const response={
@@ -37,5 +38,16 @@ vm.runInNewContext(script,context);
   assert.match(requests[0],/to=2026-12-01/);
   assert.match(elements.mbBody.innerHTML,/US/);
   assert.match(elements.mbMeta.textContent,/snap-test/);
+  elements.mbScope.value='account';
+  elements.mbMinEpm.value='0.5';
+  requests.length=0;
+  await context.mbLoad(0);
+  assert.equal(requests.length,2);
+  assert.match(requests[0],/action=algorithm/);
+  assert.match(requests[0],/campaign_id=955006/);
+  assert.match(requests[1],/action=account_geo/);
+  assert.match(requests[1],/min_epm=0\.5/);
+  assert.match(elements.mbSourceNote.innerHTML,/всего аккаунта/);
+  assert.match(elements.mbSourceNote.innerHTML,/955006/);
   console.log('PASS ManualBidScopeUi');
 })().catch(e=>{console.error(e);process.exitCode=1;});
