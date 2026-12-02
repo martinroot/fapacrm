@@ -11,6 +11,12 @@ try { $window = BuyDataSnapshot::requestedWindow($requestedFrom, $requestedTo, $
 catch (InvalidArgumentException $e) { echo '<div class="alert alert-warning">' . $mh($e->getMessage()) . '</div>'; return; }
 $windowDays = (int)(new DateTimeImmutable($window['from'], new DateTimeZone('UTC')))->diff(new DateTimeImmutable($window['to_exclusive'], new DateTimeZone('UTC')))->days;
 $requestedDomainId = req_int('domain_id', 0); $requestedCampaignId = req_int('campaign_id', 0);
+$minEpmRaw = req_str('min_epm', '0');
+$minEpm = is_numeric($minEpmRaw) ? max(0.0, (float)$minEpmRaw) : 0.0;
+$sort = req_str('sort', 'impressions');
+if (!in_array($sort, ['impressions', 'clicks', 'money', 'epm'], true)) $sort = 'impressions';
+$bulkCpcRaw = req_str('bulk_cpc', '0.0001');
+$bulkCpc = is_numeric($bulkCpcRaw) ? (float)$bulkCpcRaw : 0.0001;
 
 $targets = [];
 $q = $db->query("SELECT d.id, d.domain, c.campaign_id FROM crm_domains d
@@ -41,16 +47,17 @@ if ($requestedCampaignId === 0 && count($domainMatches) === 1) [$selectedCid,$se
       <?php endforeach; ?>
     </select>
     <label class="small text-secondary mb-0">EPM &gt;</label>
-    <input id="mbMinEpm" type="number" step="0.001" min="0" class="form-control form-control-sm" style="width:95px" value="0" title="0 = без фильтра" onchange="mbLoad(1)">
-    <input id="mbBulkCpc" type="number" step="0.0001" min="0" class="form-control form-control-sm" style="width:110px" value="0.0001" title="ставка для всех стран">
+    <input id="mbMinEpm" type="number" step="0.001" min="0" class="form-control form-control-sm" style="width:95px" value="<?= $mh(number_format($minEpm, 3, '.', '')) ?>" title="0 = без фильтра" onchange="mbLoad(1)">
+    <input id="mbBulkCpc" type="number" step="0.0001" min="0" class="form-control form-control-sm" style="width:110px" value="<?= $mh(number_format($bulkCpc, 6, '.', '')) ?>" title="ставка для всех стран">
     <button class="btn btn-sm btn-outline-secondary" onclick="mbFillAll()" title="Только заполняет поле CPC, ничего не сохраняет">Заполнить всех</button>
     <select id="mbSort" class="form-select form-select-sm" style="width:135px" onchange="mbRender()">
-      <option value="impressions">по показам</option>
-      <option value="clicks">по кликам</option>
-      <option value="money">по доходу</option>
-      <option value="epm">по EPM</option>
+      <option value="impressions" <?= $sort === 'impressions' ? 'selected' : '' ?>>по показам</option>
+      <option value="clicks" <?= $sort === 'clicks' ? 'selected' : '' ?>>по кликам</option>
+      <option value="money" <?= $sort === 'money' ? 'selected' : '' ?>>по доходу</option>
+      <option value="epm" <?= $sort === 'epm' ? 'selected' : '' ?>>по EPM</option>
     </select>
     <button class="btn btn-sm btn-outline-primary" onclick="mbLoad(1)">⟳ Загрузить гео</button>
+    <button class="btn btn-sm btn-outline-info" onclick="mbReloadWithFilter()" title="Записать текущие фильтры в URL и перезагрузить страницу">🔗 Перезагрузить по фильтру</button>
     <button class="btn btn-sm btn-primary" onclick="mbApply()" title="CPC = 0.0000 — строка пропускается">✅ Применить и на модерацию</button>
     <span class="small text-secondary" id="mbMeta"></span>
   </div>
@@ -86,15 +93,23 @@ async function mbFetch(url, opts) {
 function mbMsg(text, ok) {
   document.getElementById('mbMsg').innerHTML = '<div class="alert alert-' + (ok ? 'success' : 'danger') + ' py-1">' + mbEsc(text) + '</div>';
 }
-function mbSetWindow() {
+function mbReloadWithFilter() {
   const select = document.getElementById('mbCid');
   const cid = select.value;
   const did = Number(select.selectedOptions[0]?.dataset.domainId || 0);
   const from = document.getElementById('mbFrom').value, to = document.getElementById('mbTo').value;
   if (!cid || !did || !from || !to) { mbMsg('Выбери кампанию и полный диапазон дат.', false); return; }
-  location.href = 'menu.php?page=manual_bids&domain_id=' + did + '&campaign_id=' + cid +
-    '&from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to);
+  const minEpm = document.getElementById('mbMinEpm').value;
+  const sort = document.getElementById('mbSort').value;
+  const bulk = document.getElementById('mbBulkCpc').value;
+  location.href = 'menu.php?page=manual_bids&domain_id=' + encodeURIComponent(did) +
+    '&campaign_id=' + encodeURIComponent(cid) +
+    '&from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to) +
+    '&min_epm=' + encodeURIComponent(minEpm) +
+    '&sort=' + encodeURIComponent(sort) +
+    '&bulk_cpc=' + encodeURIComponent(bulk);
 }
+function mbSetWindow() { mbReloadWithFilter(); }
 async function mbLoad(fresh) {
   try {
     const from = document.getElementById('mbFrom').value;
