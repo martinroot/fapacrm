@@ -134,8 +134,8 @@ async function mbLoad(fresh) {
       MB_CAP = cap === null || cap === undefined || !Number.isFinite(Number(cap)) ? null : Math.min(0.0002, Number(cap));
       const bulk = document.getElementById('mbBulkCpc');
       if (MB_CAP !== null) {
-        bulk.min = '0.000101'; bulk.max = String(MB_CAP); bulk.step = '0.000001';
-        if (!(Number(bulk.value) > 0.0001 && Number(bulk.value) <= MB_CAP)) bulk.value = '';
+        bulk.min = '0.0001'; bulk.max = String(MB_CAP); bulk.step = '0.000001';
+        if (!(Number(bulk.value) >= 0.0001 && Number(bulk.value) <= MB_CAP)) bulk.value = '';
       } else {
         bulk.min = '0'; bulk.removeAttribute('max'); bulk.step = '0.0001';
       }
@@ -183,7 +183,7 @@ function mbRender() {
     : (minEpm > 0 && maxEpm !== null
       ? 'нет стран с EPM×freq ≥ ' + minEpm + '; максимум = ' + maxEpm.toFixed(4) + '. Снизь порог.'
       : 'нет данных после фильтра');
-  const cpcAttrs = MB_CAP === null ? 'step="0.0001" min="0"' : 'step="0.000001" min="0.000101" max="' + Number(MB_CAP).toFixed(6) + '"';
+  const cpcAttrs = MB_CAP === null ? 'step="0.0001" min="0"' : 'step="0.000001" min="0.0001" max="' + Number(MB_CAP).toFixed(6) + '"';
   document.getElementById('mbBody').innerHTML = rows.map(x =>
     '<tr><td><b>' + mbEsc(x.cc) + '</b></td><td class="text-end">' + Number(x.days).toFixed(0) +
     '</td><td class="text-end">' + Number(x.impressions || 0).toFixed(0) +
@@ -196,8 +196,8 @@ function mbRender() {
 }
 function mbFillAll() {
   const v = document.getElementById('mbBulkCpc').value;
-  if (MB_CAP !== null && !(Number(v) > 0.0001 && Number(v) <= MB_CAP)) {
-    mbMsg('для пилота CPC должен быть >0.0001 и ≤' + MB_CAP, false);
+  if (MB_CAP !== null && !(Number(v) >= 0.0001 && Number(v) <= MB_CAP)) {
+    mbMsg('для пилота CPC должен быть ≥0.0001 и ≤' + MB_CAP, false);
     return;
   }
   MB_VISIBLE_ROWS.forEach(x => { MB_CPC[x.cc] = v; });
@@ -209,8 +209,8 @@ async function mbApply() {
   const geos = [...document.querySelectorAll('.mb-cpc')]
     .map(el => ({cc: el.dataset.cc, cpc: Number(el.value || 0)}))
     .filter(x => x.cpc > 0);
-  if (MB_CAP !== null && geos.some(x => !(x.cpc > 0.0001 && x.cpc <= MB_CAP))) {
-    mbMsg('для пилота каждая CPC должна быть >0.0001 и ≤' + MB_CAP, false);
+  if (MB_CAP !== null && geos.some(x => !(x.cpc >= 0.0001 && x.cpc <= MB_CAP))) {
+    mbMsg('для пилота каждая CPC должна быть ≥0.0001 и ≤' + MB_CAP, false);
     return;
   }
   if (!geos.length) { mbMsg('CPC = 0.0000 у всех — ничего не сохранено', false); return; }
