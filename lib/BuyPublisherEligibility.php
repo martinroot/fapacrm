@@ -31,4 +31,19 @@ final class BuyPublisherEligibility
       return ['eligible'=>false,'reason'=>'not_profitable'];
     return ['eligible'=>true,'reason'=>'profitable_quality_qualified'];
   }
+
+  /** Operational block candidate: proven mapping, enough sample, JS < 70% AND depth < 3. */
+  public static function blockDecision(array $row, array $criteria): array
+  {
+    if (!empty($row['bl'])) return ['block'=>false,'reason'=>'already_blocked'];
+    if (($row['source_status'] ?? '') !== 'ok') return ['block'=>false,'reason'=>'source_incomplete'];
+    if (empty($row['mapping_verified'])) return ['block'=>false,'reason'=>'publisher_mapping_unverified'];
+    $visitors = (int)($row['visitors'] ?? 0);
+    if ($visitors < (int)($criteria['block_min_clicks'] ?? 20)) return ['block'=>false,'reason'=>'small_sample'];
+    $js = $row['js_pct_exact'] ?? null; $depth = $row['views_user_exact'] ?? null;
+    if (!is_numeric($js) || !is_numeric($depth)) return ['block'=>false,'reason'=>'quality_unknown'];
+    if ((float)$js >= (float)($criteria['block_js_pct'] ?? 70.0)) return ['block'=>false,'reason'=>'js_ok'];
+    if ((float)$depth >= (float)($criteria['block_max_depth'] ?? 3.0)) return ['block'=>false,'reason'=>'depth_ok'];
+    return ['block'=>true,'reason'=>'low_js_and_depth'];
+  }
 }

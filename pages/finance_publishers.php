@@ -137,6 +137,15 @@ foreach ($siteRows as $s) {
     'cost_known' => !empty($o['cost_known']), 'our_cost' => $row['our_cost'],
     'revenue_known' => !empty($o['revenue_known']), 'our_revenue' => $row['our_rev'],
   ], $crit);
+  $row['block_decision'] = BuyPublisherEligibility::blockDecision([
+    'source_status' => $kadamMeta['status'] === 'ok' && $clickMeta['status'] === 'ok' ? 'ok' : 'partial',
+    'mapping_verified' => is_array($o), 'bl' => $s['bl'], 'visitors' => (int)($o['visitors'] ?? 0),
+    'js_pct_exact' => $row['js_pct_exact'], 'views_user_exact' => $row['views_user_exact'],
+  ], [
+    'block_js_pct' => is_numeric($crit['min_js_pct'] ?? null) ? (float)$crit['min_js_pct'] : 70.0,
+    'block_max_depth' => is_numeric($crit['min_views_user'] ?? null) ? (float)$crit['min_views_user'] : 3.0,
+    'block_min_clicks' => (int)($crit['min_clicks'] ?? 20),
+  ]);
   if (!empty($crit['hide_failing']) && $row['why']) continue;
   $rows[] = $row;
 }
@@ -180,10 +189,10 @@ foreach ($siteRows as $s) {
       <th class="text-end">Расход</th><th class="text-end">ROI</th><th class="text-end">CPM</th>
       <th class="text-end" title="уникальные JS click_id / все уникальные click_id">JS %</th><th class="text-end">Наш расход</th>
       <th class="text-end">Наш доход</th><th class="text-end" title="VibeMetrics по домену, не по macrosId">Глубина сайта</th><th class="text-end">10s+ (click_id)</th>
-      <th class="text-end">Views/user</th><th>Качество</th><th>Допуск к закупу</th>
+      <th class="text-end">Views/user</th><th>Качество</th><th>Допуск к закупу</th><th>Блок</th>
       </tr></thead>
       <tbody>
-      <?php if (!$rows): ?><tr><td colspan="17" class="text-center text-secondary"><?= $kadamMeta['status']==='ok' ? 'нет паблишеров по критериям за выбранный период' : 'нет полного среза паблишеров: источник Kadam ' . pf_h($kadamMeta['status']) ?></td></tr><?php endif; ?>
+      <?php if (!$rows): ?><tr><td colspan="18" class="text-center text-secondary"><?= $kadamMeta['status']==='ok' ? 'нет паблишеров по критериям за выбранный период' : 'нет полного среза паблишеров: источник Kadam ' . pf_h($kadamMeta['status']) ?></td></tr><?php endif; ?>
       <?php foreach ($rows as $r): ?>
       <tr<?= $r['why'] ? ' class="table-danger"' : '' ?>>
         <td><code><?= pf_h($r['zone']) ?></code></td>
@@ -204,13 +213,15 @@ foreach ($siteRows as $s) {
         <td><?= $r['why'] ? '<span class="badge text-bg-warning">' . pf_h(implode('; ', $r['why'])) . '</span>' : '<span class="badge text-bg-success">ок</span>' ?></td>
         <?php $buyReasonLabels = ['source_incomplete'=>'источники неполные','publisher_mapping_unverified'=>'ID паблишера не сопоставлен','quality_unknown'=>'нет метрик качества','js_not_above_threshold'=>'JS не выше 15%','views_user_out_of_range'=>'views/user вне 3–4','profit_unknown'=>'нет прямой атрибуции дохода/расхода','not_profitable'=>'нет чистой прибыли']; $buy=$r['buy_eligibility']; ?>
         <td><span class="badge <?= $buy['eligible'] ? 'text-bg-success' : 'text-bg-secondary' ?>"><?= $buy['eligible'] ? 'кандидат' : 'HOLD: ' . pf_h($buyReasonLabels[$buy['reason']] ?? $buy['reason']) ?></span></td>
+        <?php $blk = $r['block_decision']; ?>
+        <td><span class="badge <?= $blk['block'] ? 'text-bg-danger' : 'text-bg-light' ?>"><?= $blk['block'] ? 'БЛОК: JS<70 и depth<3' : pf_h($blk['reason']) ?></span></td>
       </tr>
     <?php endforeach; ?>
     </tbody>
   </table>
 </div>
 <div class="small text-secondary px-2 pb-3">
-  Kadam /stats/sites и таблица clicks используют окно <?= pf_h($window['from']) ?>…<?= pf_h(BuyDataSnapshot::providerInclusiveEnd($window)) ?> UTC+03; window для clicks — half-open `[from, to_exclusive)`. Наши посетители, JS и 10s+ — один уникальный click_id в группе c1=macrosId. «Наш доход» — только прямой revenue из строки клика; без атрибуции — <code>н/д</code>. Глубина VibeMetrics остаётся доменной и не используется как сигнал паблишера. Допуск к закупу требует проверенного macrosId↔c1, точного JS >15%, views/user 3–4 и прямой net profit >0; это только список-кандидатов, сам blacklist/CPC не меняет. Snapshot: <code><?= pf_h($snapshot['snapshot_id']) ?></code>.
+  Kadam /stats/sites и таблица clicks используют окно <?= pf_h($window['from']) ?>…<?= pf_h(BuyDataSnapshot::providerInclusiveEnd($window)) ?> UTC+03; window для clicks — half-open `[from, to_exclusive)`. Наши посетители, JS и 10s+ — один уникальный click_id в группе c1=macrosId. «Наш доход» — только прямой revenue из строки клика; без атрибуции — <code>н/д</code>. Kolонка «Блок» помечает паблишеров с проверенным macrosId, не менее <?= (int)$crit['min_clicks'] ?> уников, JS &lt; <?= pf_h($crit['min_js_pct']) ?>% И глубиной &lt; <?= pf_h($crit['min_views_user']) ?>; это кандидаты на Operational block через <code>kadam-publishers-v1.php --block</code>, сама страница ничего не блокирует. Snapshot: <code><?= pf_h($snapshot['snapshot_id']) ?></code>.
 </div>
 <script>
 const PF_CSRF = <?= json_encode(csrf_token()) ?>;
