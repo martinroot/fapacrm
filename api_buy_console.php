@@ -408,11 +408,16 @@ if ($action === 'account_geo') {
   $ccMap = cc_map($db);
   $parts = array_chunk($ids, 200);
   foreach ($parts as $part) {
-    $r = bc_req('POST', '/stats/extended', $tok, [
-      'campaignIds' => array_values($part), 'perPage' => 500, 'pathIds' => [130],
-      'filters' => ['dateFrom' => $from, 'dateTo' => $to, 'timezone' => BuyDataSnapshot::timezoneOffsetHours($window['timezone'])],
-    ]);
-    if (empty($r['json']['success'])) bc_out(['success' => false, 'error' => 'Kadam stats failed', 'raw' => mb_substr($r['raw'], 0, 200)], 502);
+    $r = ['json'=>[], 'raw'=>''];
+    for ($attempt = 0; $attempt < 3; $attempt++) {
+      $r = bc_req('POST', '/stats/extended', $tok, [
+        'campaignIds' => array_values($part), 'perPage' => 500, 'pathIds' => [130],
+        'filters' => ['dateFrom' => $from, 'dateTo' => $to, 'timezone' => BuyDataSnapshot::timezoneOffsetHours($window['timezone'])],
+      ]);
+      if (!empty($r['json']['success'])) break;
+      usleep(700000);
+    }
+    if (empty($r['json']['success'])) bc_out(['success' => false, 'error' => 'Kadam stats failed', 'raw' => mb_substr((string)$r['raw'], 0, 200)], 502);
     foreach ((array)($r['json']['data']['rows'] ?? []) as $row) {
       $n = (array)($row['name'] ?? []);
       if (($n['type'] ?? '') !== 'slice_value') continue;
