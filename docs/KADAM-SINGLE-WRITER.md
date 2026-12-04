@@ -3,7 +3,12 @@
 ## 硬性规则
 
 - Kadam API 的写入**只允许**通过 `menu.php?page=kadam_api_debug` 或 `publishers` 页的单一 WL 按钮 (`action=publisher_wl_apply`)。
-- 其他所有管理页只读；不允许调用 `stats/extended/bids`, `campaigns/*/update`, `campaigns/*/bid`, `campaigns/activate`, `campaigns/pause`。 WL 按钮只调用 `/stats/sites/unblock` 或 `/stats/sites/block`，并且只处理勾选的 `pub[]`。
+- WL 按钮使用官方 campaign 字段 `sites: {mode: 0|1, list: [...]}`:
+  - `mode=0` = Exclude/blacklist;
+  - `mode=1` = Include/whitelist.
+  - 写入前必须 `POST /campaigns/validate`，再 `PUT /campaigns/{id}/update`，之后读回 `GET /campaigns/{id}` 验证 `sites.mode/list`。
+  - 这是全量 campaign update，会送 модерация；只在操作员明确按按钮时执行。
+- `/stats/sites/block` 与 `/stats/sites/unblock` **不切换 WL/BL 模式**，只改 blacklist 列表，所以不再用于 вайтлист按钮。
 - 任何 cron、guard、shell、Python、PHP 脚本都不得调用 Kadam 写入端点。
 - 当前目标 РК：`948645`。没有操作员的明确命令，不改其他 campaign。
 - 当前 GEO 基线：**все страны без IN**。变更 GEO 前必须做完整集合校验：`targeted`, `disabled`, `enabled` 三个集合逐一对比，不能只看数量。

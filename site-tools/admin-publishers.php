@@ -140,18 +140,50 @@ function pb_readback(string $token, int $campaignId, string $from, string $to, a
   } while ($hasNext && $page < 50);
   return ['confirmed'=>array_values($found), 'count'=>count($found), 'missing'=>array_values(array_diff($zones, array_keys($found)))];
 }
-function pb_wl_write(string $token, int $campaignId, array $zones, string $op): array
+function pb_wl_campaign_update(string $token, int $campaignId, array $zones, string $op): array
 {
-  $path = $op === 'add' ? '/stats/sites/unblock' : '/stats/sites/block';
-  $calls = [];
-  foreach (array_chunk($zones, 500) as $chunk) {
-    $r = pb_http($path, 'POST', ['campaignIds'=>[$campaignId], 'zones'=>$chunk], $token);
-    $calls[] = ['http'=>$r['http'], 'ok'=>!empty($r['json']['success']), 'raw'=>substr($r['raw'],0,300)];
-    if ($r['http'] < 200 || $r['http'] >= 300 || empty($r['json']['success'])) {
-      return ['ok'=>false, 'op'=>$op, 'calls'=>$calls, 'error'=>substr($r['raw'],0,300)];
-    }
+  $g = pb_http('/campaigns/' . $campaignId, 'GET', null, $token);
+  if ($g['http'] !== 200 || empty($g['json']['success'])) {
+    return ['ok'=>false, 'error'=>'get_campaign_failed_' . $g['http']];
   }
-  return ['ok'=>true, 'op'=>$op, 'calls'=>$calls, 'sent'=>count($zones)];
+  $campaign = (array)($g['json']['data'] ?? []);
+  $current = (array)($campaign['sites'] ?? []);
+  $oldMode = (int)($current['mode'] ?? 0);
+  $oldList = [];
+  foreach ((array)($current['list'] ?? []) as $id) $oldList[(string)(int)$id] = (string)(int)$id;
+
+  foreach ($zones as $z) $oldList[(string)$z] = (string)$z;
+  if ($op === 'remove') {
+    foreach ($zones as $z) unset($oldList[(string)$z]);
+    $newMode = $oldMode === 1 && $oldList ? 1 : 0;
+  } else {
+    $newMode = 1;
+  }
+  $newList = array_values($oldList); sort($newList);
+
+  $payload = $campaign;
+  $payload['sites'] = ['mode'=>$newMode, 'list'=>array_map('intval', $newList)];
+  $v = pb_http('/campaigns/validate', 'POST', $payload, $token);
+  $vj = is_array($v['json'] ?? null) ? $v['json'] : [];
+  if ($v['http'] !== 200 || empty($vj['success'])) {
+    return ['ok'=>false, 'error'=>'validate_failed_' . $v['http'], 'validate_raw'=>substr($v['raw'],0,300)];
+  }
+  $u = pb_http('/campaigns/' . $campaignId . '/update', 'PUT', $payload, $token);
+  if ($u['http'] < 200 || $u['http'] >= 300) {
+    return ['ok'=>false, 'error'=>'update_failed_' . $u['http'], 'update_raw'=>substr($u['raw'],0,300)];
+  }
+  $rb = pb_http('/campaigns/' . $campaignId, 'GET', null, $token);
+  $rbj = is_array($rb['json'] ?? null) ? $rb['json'] : [];
+  $after = (array)(($rbj['data'] ?? [])['sites'] ?? []);
+  $afterMode = (int)($after['mode'] ?? -1);
+  $afterList = [];
+  foreach ((array)($after['list'] ?? []) as $id) $afterList[] = (string)(int)$id;
+  sort($afterList);
+  $ok = $afterMode === $newMode && $afterList === $newList;
+  return ['ok'=>$ok, 'op'=>$op, 'mode'=>$newMode, 'list'=>$newList,
+          'before_mode'=>$oldMode, 'readback_mode'=>$afterMode, 'readback_list'=>$afterList,
+          'validate_http'=>$v['http'], 'update_http'=>$u['http'],
+          'error'=>$ok ? null : 'readback_mismatch', 'raw'=>substr($u['raw'],0,300)];
 }
 function pb_blacklist_ids(string $token, int $campaignId, string $from, string $to): array
 {
@@ -394,21 +426,8 @@ if ($action === 'publisher_wl_apply' && !kadam_api_write_locked()) {
   if ($kadam_campaign_id <= 0 || $token === '' || !$blackIds) {
     $kadamResult = ['ok'=>false, 'op'=>$op, 'error'=>'Нет campaign_id/bearer или не выбраны паблишеры', 'sent'=>count($blackIds)];
   } else {
-    $write = pb_wl_write($token, $kadam_campaign_id, $blackIds, $op);
-    $blIds = array_fill_keys(pb_blacklist_ids($token, $kadam_campaign_id, $from, $to), true);
-    $confirmed = [];
-    foreach ($blackIds as $zone) {
-      $inBl = isset($blIds[$zone]);
-      if (($op === 'add' && !$inBl) || ($op === 'remove' && $inBl)) $confirmed[] = $zone;
-    }
-    $rb = ['confirmed'=>$confirmed, 'count'=>count($confirmed), 'missing'=>array_values(array_diff($blackIds, $confirmed))];
-    $kadamResult = [
-      'ok' => !empty($write['ok']) && $rb['count'] === count($blackIds),
-      'op' => $op,
-      'write' => $write,
-      'readback' => $rb,
-      'sent' => count($blackIds),
-    ];
+    $kadamResult = pb_wl_campaign_update($token, $kadam_campaign_id, $blackIds, $op);
+    $kadamResult['sent'] = count($blackIds);
   }
   pm_log($conn, $mode, count($blackIds), !empty($kadamResult['ok']),
     'action=publisher_wl_apply op=' . $op, $from, $to);
@@ -428,7 +447,7 @@ if ($action === 'publisher_wl_apply') {
     'op' => (string)req_param('wl_op', 'add'),
     'mode' => $mode,
     'campaignIds' => [$kadam_campaign_id],
-    'zones' => $blackIds,
+    'sites' => ['mode' => (string)req_param('wl_op', 'add') === 'remove' ? 'remove-from-list' : 'include', 'list' => $blackIds],
     'window' => ['from' => $from, 'to' => $to, 'timezone' => 3],
   ];
 }
@@ -639,13 +658,13 @@ if ($isCron) {
       </div>
       <input type="hidden" name="wl_op" id="wl_op" value="add">
       <div class="col-6 col-md-3 mt-2">
-        <button name="action" value="publisher_wl_apply" class="btn btn-success w-100" onclick="document.getElementById('wl_op').value='add'; return confirm('Включить выбранных паблишеров в WL (unblock)?');">Включить в WL</button>
+        <button name="action" value="publisher_wl_apply" class="btn btn-success w-100" onclick="document.getElementById('wl_op').value='add'; return confirm('Включить выбранные сайты в WhiteList (sites.mode=1)?');">Включить в WL</button>
       </div>
       <div class="col-6 col-md-3 mt-2">
-        <button name="action" value="publisher_wl_apply" class="btn btn-outline-danger w-100" onclick="document.getElementById('wl_op').value='remove'; return confirm('Исключить выбранных паблишеров из WL (block)?');">Исключить из WL</button>
+        <button name="action" value="publisher_wl_apply" class="btn btn-outline-danger w-100" onclick="document.getElementById('wl_op').value='remove'; return confirm('Убрать выбранные сайты из WhiteList (sites.list)?');">Исключить из WL</button>
       </div>
       <div class="col-12 mt-2 text-muted small">
-        Кнопки меняют только выбранные <code>pub[]</code> через Kadam API v1; readback и ответ API — внизу страницы.
+        Кнопки меняют поле <code>sites.mode/list</code> через <code>/campaigns/{id}/update</code>. Перед записью идёт validate, после — readback; ответ API — внизу страницы.
       </div>
     </div>
     <hr>
