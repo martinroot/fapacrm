@@ -356,7 +356,7 @@ function b2_save_country(mysqli $db, array $post): array
   return ['cc'=>$cc, 'state'=>$state, 'bid'=>$bid, 'limit'=>$limit];
 }
 
-$msg = ''; $err = ''; $rows = []; $dec = []; $source = []; $log = [];
+$msg = ''; $err = ''; $rows = []; $dec = []; $source = []; $log = []; $geoLog = []; $lastGeoTick = null; $stale = true;
 try {
   $db = db_connect();
   $settings = b2_settings($db);
@@ -404,6 +404,14 @@ try {
 
   $q = $db->query("SELECT created_at,action,countries,ok,detail FROM site_buy_log WHERE action IN ('country_apply','country_save') ORDER BY id DESC LIMIT 5");
   if ($q) while ($r = $q->fetch_assoc()) $log[] = $r;
+
+  $q = $db->query("SELECT created_at,ok,detail FROM site_buy_log WHERE action='geo_stop' ORDER BY id DESC LIMIT 5");
+  if ($q) while ($r = $q->fetch_assoc()) $geoLog[] = $r;
+  $lastGeoTick = $geoLog[0]['created_at'] ?? null;
+  if ($lastGeoTick !== null) {
+    $ts = strtotime((string)$lastGeoTick . ' UTC');
+    $stale = $ts === false || (time() - $ts) > 180;
+  }
 } catch (Throwable $e) {
   $err = $e->getMessage();
 }
@@ -519,6 +527,32 @@ try {
     <?php endforeach; ?>
     </tbody>
   </table>
+</div>
+
+<div class="card mb-3" id="last_geo_tick">
+  <div class="card-header d-flex justify-content-between">
+    <span>Последняя проверка гео</span>
+    <span class="badge <?=$stale?'bg-danger':'bg-success'?>"><?=$stale?'stale':'ok'?></span>
+  </div>
+  <div class="table-responsive">
+    <table class="table table-sm table-striped mb-0">
+      <thead><tr><th>Время</th><th>OK</th><th>Строка лога</th></tr></thead>
+      <tbody>
+      <?php if (!$geoLog): ?><tr><td colspan="3" class="text-center text-muted">Проверок пока нет.</td></tr><?php endif; ?>
+      <?php foreach ($geoLog as $g): ?>
+        <?php
+          $gd = json_decode((string)($g['detail'] ?? ''), true);
+          $gline = is_array($gd) ? (string)($gd['summary'] ?? '') : (string)($g['detail'] ?? '');
+        ?>
+        <tr>
+          <td><?=h((string)$g['created_at'])?></td>
+          <td><?=((int)$g['ok']===1?'✅':'❌')?></td>
+          <td class="small"><code><?=h($gline)?></code></td>
+        </tr>
+      <?php endforeach; ?>
+      </tbody>
+    </table>
+  </div>
 </div>
 
 <div class="card mb-3">
