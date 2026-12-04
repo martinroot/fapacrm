@@ -5,6 +5,7 @@
       var m = document.cookie.match(new RegExp("(?:^|; )" + name + "=([^;]*)"));
       return m ? decodeURIComponent(m[1]) : "";
     }
+    // Canonical attribution: URL/cookie only. Landing ?cid= is an internal row id and is never used here.
     var click = q.get("click_id") || cookie("vf_click") || q.get("c2") || "";
     var site = q.get("c1") || cookie("vf_site") || "";
     var uiq = localStorage.getItem("vf_uiq");
@@ -15,7 +16,11 @@
     var views = parseInt(localStorage.getItem("vf_views") || "0", 10) + 1;
     localStorage.setItem("vf_views", String(views));
 
-    function send(type, seconds) {
+    var activeSec = 0;
+    var maxScroll = 0;
+    var sentScroll = {};
+
+    function send(type, seconds, extra) {
       var body = {
         event_type: type,
         click_ref: click,
@@ -24,6 +29,7 @@
         seconds: seconds || 0,
         views: views
       };
+      if (extra && typeof extra.scroll === "number") body.scroll = extra.scroll;
       fetch("/js-event.php", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -35,13 +41,43 @@
           click_id: click,
           site_id: site,
           seconds: seconds || 0,
-          views: views
+          views: views,
+          scroll: maxScroll
         });
       }
     }
 
+    function behavior(force) {
+      if (!click || !site) return;
+      if (force) { send("behavior", activeSec, {scroll: maxScroll}); return; }
+      [25, 50, 75, 100].forEach(function (threshold) {
+        if (maxScroll >= threshold && !sentScroll[threshold]) {
+          sentScroll[threshold] = 1;
+          send("behavior", activeSec, {scroll: maxScroll});
+        }
+      });
+    }
+
+    function trackScroll() {
+      var doc = document.documentElement;
+      var scrollable = Math.max(0, doc.scrollHeight - window.innerHeight);
+      var pct = scrollable > 0 ? Math.round(window.scrollY / scrollable * 100) : 100;
+      if (pct > maxScroll) maxScroll = Math.min(100, Math.max(0, pct));
+      behavior(false);
+    }
+
+    // js_ready is the bot/JS proof; page_view increments by one per loaded page.
     if (click) send("js_ready", 0);
-    send("page_view", 0);
+    if (click && site) send("page_view", 0);
+    window.addEventListener("scroll", trackScroll, {passive: true});
+    trackScroll();
+
+    setInterval(function () {
+      if (document.visibilityState !== "visible") return;
+      activeSec += 5;
+      if (activeSec === 5 || activeSec % 15 === 0) behavior(true);
+    }, 5000);
+    window.addEventListener("pagehide", function () { behavior(true); });
 
     var watched = 0;
     var fired = false;
