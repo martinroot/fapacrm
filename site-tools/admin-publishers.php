@@ -140,6 +140,19 @@ function pb_readback(string $token, int $campaignId, string $from, string $to, a
   } while ($hasNext && $page < 50);
   return ['confirmed'=>array_values($found), 'count'=>count($found), 'missing'=>array_values(array_diff($zones, array_keys($found)))];
 }
+function pb_wl_write(string $token, int $campaignId, array $zones, string $op): array
+{
+  $path = $op === 'add' ? '/stats/sites/unblock' : '/stats/sites/block';
+  $calls = [];
+  foreach (array_chunk($zones, 500) as $chunk) {
+    $r = pb_http($path, 'POST', ['campaignIds'=>[$campaignId], 'zones'=>$chunk], $token);
+    $calls[] = ['http'=>$r['http'], 'ok'=>!empty($r['json']['success']), 'raw'=>substr($r['raw'],0,300)];
+    if ($r['http'] < 200 || $r['http'] >= 300 || empty($r['json']['success'])) {
+      return ['ok'=>false, 'op'=>$op, 'calls'=>$calls, 'error'=>substr($r['raw'],0,300)];
+    }
+  }
+  return ['ok'=>true, 'op'=>$op, 'calls'=>$calls, 'sent'=>count($zones)];
+}
 function pb_blacklist_ids(string $token, int $campaignId, string $from, string $to): array
 {
   $ids = []; $page = 1;
@@ -356,39 +369,38 @@ foreach ($rows as $rr) if ($rr['is_bad']) $bad++;
 $kadam_campaign_id = (int)req_param('kadam_campaign_id', pb_campaign_id($conn));
 
 $action = (string)req_param('action', '');
-if ($isCron && $action === '') $action = 'send_kadam';
+
 
 $kadamResult = null;
 $blackIds = [];
 
-/* ---------- action ---------- */
-if (($action === 'build_bl' || $action === 'send_kadam' || $action === 'unblock_kadam') && !kadam_api_write_locked()) {
+/* ---------- action: whitelist via Kadam API, selected zones only ---------- */
+if ($action === 'publisher_wl_apply' && !kadam_api_write_locked()) {
   $selected = req_param('pub', null);
-  if (is_array($selected) && $selected) {
-    $blackIds = pb_zones($selected);
-  } elseif ($action === 'unblock_kadam') {
-    $blackIds = [];
+  $blackIds = is_array($selected) ? pb_zones($selected) : [];
+  $op = (string)req_param('wl_op', 'add') === 'remove' ? 'remove' : 'add';
+  $token = pb_bearer($conn);
+  if ($kadam_campaign_id <= 0 || $token === '' || !$blackIds) {
+    $kadamResult = ['ok'=>false, 'op'=>$op, 'error'=>'Нет campaign_id/bearer или не выбраны паблишеры', 'sent'=>count($blackIds)];
   } else {
-    foreach ($rows as $rr) if (!empty($rr['is_candidate'])) $blackIds[] = (string)$rr['publisher'];
-    $blackIds = pb_zones($blackIds);
-  }
-
-  if ($action === 'send_kadam') {
-    if ($kadam_campaign_id <= 0) {
-      $kadamResult = ['ok'=>false, 'error'=>'Kadam campaign_id не задан', 'sent_ids'=>count($blackIds)];
-    } else {
-      $kadamResult = pb_apply_blacklist($conn, $kadam_campaign_id, $blackIds, $from, $to);
+    $write = pb_wl_write($token, $kadam_campaign_id, $blackIds, $op);
+    $blIds = array_fill_keys(pb_blacklist_ids($token, $kadam_campaign_id, $from, $to), true);
+    $confirmed = [];
+    foreach ($blackIds as $zone) {
+      $inBl = isset($blIds[$zone]);
+      if (($op === 'add' && !$inBl) || ($op === 'remove' && $inBl)) $confirmed[] = $zone;
     }
-  } elseif ($action === 'unblock_kadam') {
-    $token = pb_bearer($conn);
-    $kadamResult = ($token === '' || !$blackIds)
-      ? ['ok'=>false, 'error'=>'Нет bearer или не выбраны паблишеры']
-      : pb_unblock($token, $kadam_campaign_id, $blackIds);
+    $rb = ['confirmed'=>$confirmed, 'count'=>count($confirmed), 'missing'=>array_values(array_diff($blackIds, $confirmed))];
+    $kadamResult = [
+      'ok' => !empty($write['ok']) && $rb['count'] === count($blackIds),
+      'op' => $op,
+      'write' => $write,
+      'readback' => $rb,
+      'sent' => count($blackIds),
+    ];
   }
-  if ($action !== 'build_bl') {
-    pm_log($conn, $mode, count($blackIds), !empty($kadamResult['ok']),
-      'action=' . $action, $from, $to);
-  }
+  pm_log($conn, $mode, count($blackIds), !empty($kadamResult['ok']),
+    'action=publisher_wl_apply op=' . $op, $from, $to);
 }
 
 /* ---------- WL/BL update log: last 50 ---------- */
@@ -399,9 +411,10 @@ if ($qLog) { while ($rLog = $qLog->fetch_assoc()) $publishersLog[] = $rLog; $qLo
 /* ---------- actual Kadam blacklist state + last request/response ---------- */
 $lastRequest = null;
 $lastResponse = $kadamResult;
-if (in_array($action, ['build_bl','send_kadam','unblock_kadam'], true)) {
+if ($action === 'publisher_wl_apply') {
   $lastRequest = [
     'action' => $action,
+    'op' => (string)req_param('wl_op', 'add'),
     'mode' => $mode,
     'campaignIds' => [$kadam_campaign_id],
     'zones' => $blackIds,
@@ -593,10 +606,17 @@ if ($isCron) {
         <input type="number" name="kadam_campaign_id" value="<?=h((string)$kadam_campaign_id)?>" class="form-control">
       </div>
       <div class="col-6 col-md-3 mt-2">
-        <button name="action" value="build_bl" class="btn btn-outline-secondary w-100">Сформировать <?=h($labels['candidate'])?></button>
+        <button name="action" value="build_bl" class="btn btn-outline-secondary w-100">Сформировать WL</button>
+      </div>
+      <input type="hidden" name="wl_op" id="wl_op" value="add">
+      <div class="col-6 col-md-3 mt-2">
+        <button name="action" value="publisher_wl_apply" class="btn btn-success w-100" onclick="document.getElementById('wl_op').value='add'; return confirm('Включить выбранных паблишеров в WL (unblock)?');">Включить в WL</button>
+      </div>
+      <div class="col-6 col-md-3 mt-2">
+        <button name="action" value="publisher_wl_apply" class="btn btn-outline-danger w-100" onclick="document.getElementById('wl_op').value='remove'; return confirm('Исключить выбранных паблишеров из WL (block)?');">Исключить из WL</button>
       </div>
       <div class="col-12 mt-2 text-muted small">
-        Kadam API write отключён. Все действия выполняются только через <a href="menu.php?page=kadam_api_debug">Kadam API debug</a>.
+        Кнопки меняют только выбранные <code>pub[]</code> через Kadam API v1; readback и ответ API — внизу страницы.
       </div>
     </div>
     <hr>
@@ -680,7 +700,7 @@ if ($isCron) {
   </div>
 </form>
 
-<?php if ($action === 'build_bl' || $action === 'send_kadam'): ?>
+<?php if ($action === 'publisher_wl_apply'): ?>
   <div class="card mb-3">
     <div class="card-body">
       <h5 class="mb-2">black_list (к отправке)</h5>

@@ -2,8 +2,8 @@
 
 ## 硬性规则
 
-- Kadam API 的写入**只允许**通过 `menu.php?page=kadam_api_debug` 这一页。
-- 其他所有管理页只读；不允许调用 `stats/extended/bids`, `campaigns/*/update`, `campaigns/*/bid`, `campaigns/activate`, `campaigns/pause`, `stats/sites/block`, `stats/sites/unblock`。
+- Kadam API 的写入**只允许**通过 `menu.php?page=kadam_api_debug` 或 `publishers` 页的单一 WL 按钮 (`action=publisher_wl_apply`)。
+- 其他所有管理页只读；不允许调用 `stats/extended/bids`, `campaigns/*/update`, `campaigns/*/bid`, `campaigns/activate`, `campaigns/pause`。 WL 按钮只调用 `/stats/sites/unblock` 或 `/stats/sites/block`，并且只处理勾选的 `pub[]`。
 - 任何 cron、guard、shell、Python、PHP 脚本都不得调用 Kadam 写入端点。
 - 当前目标 РК：`948645`。没有操作员的明确命令，不改其他 campaign。
 - 当前 GEO 基线：**все страны без IN**。变更 GEO 前必须做完整集合校验：`targeted`, `disabled`, `enabled` 三个集合逐一对比，不能只看数量。
