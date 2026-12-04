@@ -21,6 +21,30 @@ function kbp_payload(int $campaignId, array $allRids, array $active): array
   return ['campaignIds'=>[$campaignId], 'bids'=>$bids];
 }
 
+/** Effective today status from operator mode, Kadam activation and click limit. */
+function b2_geo_state(string $mode, bool $active, int $clicks, ?float $limit): string
+{
+  $mode = strtoupper(trim($mode));
+  if (!in_array($mode, ['OFF','LIMIT','ON'], true)) $mode = 'OFF';
+  if ($mode === 'OFF' || !$active) return 'OFF';
+  if ($mode === 'LIMIT' && $limit !== null && $limit > 0 && $clicks >= $limit) return 'OFF';
+  return 'ON';
+}
+
+/** Country is active in Kadam when it has a non-disabled extended bid. */
+function b2_extended_active(array $entries, int $campaignId): array
+{
+  $active = [];
+  foreach ((array)(($entries[$campaignId] ?? [])) as $e) {
+    if (!is_array($e) || ($e['state'] ?? '') === 'disabled') continue;
+    $p = (array)($e['pathIds'] ?? []);
+    for ($i = 0; $i + 1 < count($p); $i += 2) {
+      if ((int)$p[$i] === 130) $active[(int)$p[$i+1]] = true;
+    }
+  }
+  return $active;
+}
+
 /** Country is active only when it has a DB row, positive bid and no spend-limit breach. */
 function kbp_active_bids(array $overrides, array $spendByCc, array $cc2rid): array
 {

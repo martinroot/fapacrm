@@ -56,13 +56,16 @@ function b2_save_settings(mysqli $db, array $post): void
 function b2_geo_overrides(mysqli $db): array
 {
   $out = [];
-  $q = $db->query('SELECT cc,bid,spend_limit FROM site_buy_geo_overrides');
+  $q = $db->query('SELECT cc,bid,spend_limit,state FROM site_buy_geo_overrides');
   if ($q) while ($r = $q->fetch_assoc()) {
     $cc = strtoupper(trim((string)($r['cc'] ?? '')));
     if ($cc === '') continue;
+    $mode = strtoupper(trim((string)($r['state'] ?? 'OFF')));
+    if (!in_array($mode, ['OFF','LIMIT','ON'], true)) $mode = 'OFF';
     $out[$cc] = [
       'bid' => $r['bid'] === null ? null : (float)$r['bid'],
       'spend_limit' => $r['spend_limit'] === null ? null : (float)$r['spend_limit'],
+      'state' => $mode,
     ];
   }
   return $out;
@@ -72,12 +75,13 @@ function b2_save_geo_overrides(mysqli $db, array $post): int
 {
   $bids = is_array($post['geo_bid'] ?? null) ? $post['geo_bid'] : [];
   $limits = is_array($post['geo_limit'] ?? null) ? $post['geo_limit'] : [];
-  $keys = array_unique(array_merge(array_keys($bids), array_keys($limits)));
+  $states = is_array($post['geo_state'] ?? null) ? $post['geo_state'] : [];
+  $keys = array_unique(array_merge(array_keys($bids), array_keys($limits), array_keys($states)));
   $saved = 0;
   foreach ($keys as $ccRaw) {
     $cc = strtoupper(trim((string)$ccRaw));
     if (!preg_match('/^[A-Z]{2}$/', $cc)) continue;
-    $st = $db->prepare('SELECT bid,spend_limit FROM site_buy_geo_overrides WHERE cc=? LIMIT 1');
+    $st = $db->prepare('SELECT bid,spend_limit,state FROM site_buy_geo_overrides WHERE cc=? LIMIT 1');
     $st->bind_param('s', $cc); $st->execute();
     $old = $st->get_result()->fetch_assoc(); $st->close();
 
@@ -102,13 +106,20 @@ function b2_save_geo_overrides(mysqli $db, array $post): int
       }
     }
 
-    if ($bid === null && $limit === null) {
+    $state = $old ? strtoupper(trim((string)($old['state'] ?? 'OFF'))) : 'OFF';
+    if (!in_array($state, ['OFF','LIMIT','ON'], true)) $state = 'OFF';
+    if (array_key_exists($ccRaw, $states)) {
+      $state = strtoupper(trim((string)$states[$ccRaw]));
+      if (!in_array($state, ['OFF','LIMIT','ON'], true)) $state = 'OFF';
+    }
+
+    if ($bid === null && $limit === null && $state === 'OFF') {
       $st = $db->prepare('DELETE FROM site_buy_geo_overrides WHERE cc=?');
       $st->bind_param('s', $cc); $st->execute(); $st->close();
       continue;
     }
-    $st = $db->prepare('INSERT INTO site_buy_geo_overrides(cc,bid,spend_limit) VALUES(?,?,?) ON DUPLICATE KEY UPDATE bid=VALUES(bid),spend_limit=VALUES(spend_limit)');
-    $st->bind_param('sdd', $cc, $bid, $limit); $st->execute(); $st->close();
+    $st = $db->prepare('INSERT INTO site_buy_geo_overrides(cc,bid,spend_limit,state) VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE bid=VALUES(bid),spend_limit=VALUES(spend_limit),state=VALUES(state)');
+    $st->bind_param('sdds', $cc, $bid, $limit, $state); $st->execute(); $st->close();
     $saved++;
   }
   return $saved;
@@ -193,6 +204,16 @@ function b2_kadam_today(mysqli $db, array $rid2cc, int $campaignId, string $day)
   return ['by' => $by, 'status' => 'ok', 'rows' => count($rows)];
 }
 
+function b2_extended_entries(mysqli $db, int $cid): array
+{
+  $token = b2_bearer($db);
+  if ($token === '') return [];
+  $r = b2_http(B2_KADAM . '/stats/extended/bids?campaignIds%5B%5D=' . $cid . '&perPage=500', 'GET', null, $token);
+  $j = json_decode($r['raw'], true);
+  if ($r['http'] !== 200 || !is_array($j) || empty($j['success'])) return [];
+  return (array)(($j['data']['bids'] ?? [])[$cid] ?? []);
+}
+
 function b2_mybid_range(int $tagId, string $from, string $to, bool $fresh): array
 {
   if (!MyBidMcpSite::available()) return ['by' => [], 'status' => 'error', 'rows' => 0, 'error' => 'token_missing'];
@@ -215,7 +236,7 @@ function b2_mybid_range(int $tagId, string $from, string $to, bool $fresh): arra
           'fetched_at' => $d['fetched_at'] ?? null, 'cached' => !empty($d['cached'])];
 }
 
-function b2_algo(array $ctx, array $s, array $overrides = []): array
+function b2_algo(array $ctx, array $s, array $overrides = [], array $activeRids = []): array
 {
   $kT = (array)($ctx['kadam']['today'] ?? []);
   $mT = (array)($ctx['mybid']['today'] ?? []);
@@ -253,17 +274,17 @@ function b2_algo(array $ctx, array $s, array $overrides = []): array
     // site_buy_geo_overrides.spend_limit is reused as a click_limit for today.
     $clickLimit = isset($ov['spend_limit']) ? (float)$ov['spend_limit'] : null;
     if (isset($ov['bid']) && $ov['bid'] !== null) $bid = (float)number_format((float)$ov['bid'], 6, '.', '');
-    $status = 'LIMIT';
-    if ($clickLimit !== null && $clickLimit > 0 && $clicks >= $clickLimit) $status = 'OFF';
-    if ($roi !== null && $spend >= $minSpend && ($roi <= $roiStop || ($spend - $rev) >= $maxLoss)) $status = 'OFF';
-    if ($status !== 'OFF' && $bid >= $bidMin && $eCPM14 > 0 && $spend > 0 && $clicks > 0) $status = 'ON';
-    if ($force && $status !== 'OFF' && $eCPM14 > 0) $status = 'ON';
+    $mode = (string)($ov['state'] ?? 'OFF');
     $rid = (int)($ctx['geo']['cc_to_kadam_id'][$cc] ?? 0);
+    $kadamActive = $rid > 0 && isset($activeRids[$rid]);
+    $status = b2_geo_state($mode, $kadamActive, $clicks, $clickLimit);
+    if ($status !== 'OFF' && $roi !== null && $spend >= $minSpend && ($roi <= $roiStop || ($spend - $rev) >= $maxLoss)) $status = 'OFF';
     if ($status === 'ON' && $rid > 0) $ct[$rid] = ['bid' => $bid, 'leadCost' => 0.01];
     elseif ($status === 'ON') $status = 'LIMIT';
     $rows[] = ['cc' => $cc, 'clicks' => $clicks, 'spend' => $spend, 'rev' => $rev, 'impr' => $impr,
       'roi' => $roi, 'rev14' => $rev14, 'impr14' => $impr14, 'ecpm14' => $eCPM14,
-      'epu' => $epu, 'bid' => $bid, 'limit' => $clickLimit, 'status' => $status];
+      'epu' => $epu, 'bid' => $bid, 'limit' => $clickLimit, 'mode' => $mode,
+      'kadam_active' => $kadamActive, 'status' => $status];
   }
   usort($rows, fn($a, $b) => $b['spend'] <=> $a['spend']);
   return ['rows' => $rows, 'countryTarget' => $ct, 'freq' => $freq];
@@ -307,13 +328,13 @@ function b2_save_country(mysqli $db, array $post): array
 {
   $cc = strtoupper(trim((string)($post['geo_cc'] ?? '')));
   if (!preg_match('/^[A-Z]{2}$/', $cc)) throw new RuntimeException('Выберите страну');
-  $state = (string)($post['geo_state'] ?? 'OFF');
+  $state = strtoupper(trim((string)($post['geo_state'] ?? 'OFF')));
+  if (!in_array($state, ['OFF','LIMIT','ON'], true)) $state = 'OFF';
   if ($state === 'OFF') {
     $st = $db->prepare('DELETE FROM site_buy_geo_overrides WHERE cc=?');
     $st->bind_param('s', $cc); $st->execute(); $st->close();
     return ['cc'=>$cc, 'state'=>'OFF'];
   }
-  if ($state !== 'ON') throw new RuntimeException('Статус должен быть ON или OFF');
   $bidRaw = trim((string)($post['geo_bid'] ?? ''));
   if (!is_numeric($bidRaw)) throw new RuntimeException('Bid должен быть числом');
   $bid = (float)$bidRaw;
@@ -325,9 +346,9 @@ function b2_save_country(mysqli $db, array $post): array
     $limit = floor((float)$limitRaw);
     if ($limit < 0) throw new RuntimeException('Лимит кликов отрицательный');
   }
-  $st = $db->prepare('INSERT INTO site_buy_geo_overrides(cc,bid,spend_limit) VALUES(?,?,?) ON DUPLICATE KEY UPDATE bid=VALUES(bid),spend_limit=VALUES(spend_limit),updated_at=NOW()');
-  $st->bind_param('sdd', $cc, $bid, $limit); $st->execute(); $st->close();
-  return ['cc'=>$cc, 'state'=>'ON', 'bid'=>$bid, 'limit'=>$limit];
+  $st = $db->prepare('INSERT INTO site_buy_geo_overrides(cc,bid,spend_limit,state) VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE bid=VALUES(bid),spend_limit=VALUES(spend_limit),state=VALUES(state),updated_at=NOW()');
+  $st->bind_param('sdds', $cc, $bid, $limit, $state); $st->execute(); $st->close();
+  return ['cc'=>$cc, 'state'=>$state, 'bid'=>$bid, 'limit'=>$limit];
 }
 
 $msg = ''; $err = ''; $rows = []; $dec = []; $source = []; $log = [];
@@ -409,7 +430,9 @@ try {
   $source = ['kadam' => $kadam['status'], 'mybid_today' => $mbToday['status'], 'mybid_window' => $mbWindow['status']];
   $ctx = ['geo' => ['all_cc' => $allcc, 'cc_to_kadam_id' => $cc2rid], 'kadam' => ['today' => $kadam['by']],
           'mybid' => ['today' => $mbToday['by'], 'window' => $mbWindow['by']]];
-  $dec = b2_algo($ctx, $settings, $overrides);
+  $extEntries = b2_extended_entries($db, $campaignId);
+  $activeRids = b2_extended_active($extEntries, $campaignId);
+  $dec = b2_algo($ctx, $settings, $overrides, $activeRids);
   $rows = $dec['rows'];
 
   $spendByCc = [];
@@ -552,7 +575,7 @@ try {
 </form>
 <div class="table-responsive mb-4">
   <table class="table table-sm table-striped">
-    <thead><tr><th>CC</th><th class="text-end">Клики сегодня</th><th class="text-end">Расход Kadam</th><th class="text-end">Доход MyBid</th><th class="text-end">ROI</th><th class="text-end">Impr14</th><th class="text-end">Rev14</th><th class="text-end">eCPM14</th><th class="text-end">Лимит кликов</th><th class="text-end">Bid</th><th class="text-center">Статус сегодня</th></tr></thead>
+    <thead><tr><th>CC</th><th class="text-end">Клики сегодня</th><th class="text-end">Расход Kadam</th><th class="text-end">Доход MyBid</th><th class="text-end">ROI</th><th class="text-end">Impr14</th><th class="text-end">Rev14</th><th class="text-end">eCPM14</th><th class="text-end">Лимит кликов</th><th class="text-end">Bid</th><th class="text-center">Режим</th><th class="text-center">Статус сегодня</th></tr></thead>
     <tbody>
     <?php foreach ($rows as $r): ?>
       <?php $ccKey = (string)$r['cc']; ?>
@@ -574,8 +597,16 @@ try {
                  name="geo_bid[<?=h($ccKey)?>]" value="<?=number_format((float)$r['bid'], 6, '.', '')?>">
         </td>
         <td class="text-center">
+          <select class="form-select form-select-sm" name="geo_state[<?=h($ccKey)?>]" aria-label="Режим <?=h($ccKey)?>">
+            <?php foreach (['OFF','LIMIT','ON'] as $m): ?>
+              <option value="<?=$m?>" <?=(($r['mode'] ?? 'OFF') === $m ? 'selected' : '')?>><?=$m?></option>
+            <?php endforeach; ?>
+          </select>
+        </td>
+        <td class="text-center">
           <?php $st = (string)$r['status']; ?>
           <span class="badge <?=($st === 'ON' ? 'bg-success' : ($st === 'OFF' ? 'bg-danger' : 'bg-secondary'))?>"><?=h($st)?></span>
+          <?php if (!empty($r['kadam_active'])): ?><div class="small text-success">в Kadam</div><?php else: ?><div class="small text-muted">не в Kadam</div><?php endif; ?>
         </td>
       </tr>
     <?php endforeach; ?>
