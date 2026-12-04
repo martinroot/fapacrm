@@ -73,6 +73,70 @@ function cg_active_country_ids(string $token, int $cid, string $from, string $to
   }
   return array_values(array_unique($ids));
 }
+function cg_campaign_summary(string $token, int $cid): array
+{
+  $c = cg_http('/campaigns/'.$cid,'GET',null,$token);
+  if ($c['http'] !== 200 || empty($c['json']['success'])) {
+    throw new RuntimeException('Не удалось прочитать campaign: HTTP '.$c['http']);
+  }
+  $campaign = (array)($c['json']['data'] ?? []);
+  $day = (new DateTime('now', new DateTimeZone('+03:00')))->format('Y-m-d');
+  $st = cg_http('/stats/extended','POST',['campaignIds'=>[$cid],'perPage'=>50,
+    'filters'=>['dateFrom'=>$day,'dateTo'=>$day,'timezone'=>3]],$token);
+  $spend = 0.0; $clicks = 0.0; $cpc = 0.0;
+  foreach ((array)(($st['json']['data']['rows'] ?? [])) as $row) {
+    if (!is_array($row)) continue;
+    $name = $row['name'] ?? [];
+    if (is_array($name) && ($name['type'] ?? '') === 'slice') {
+      $spend = cg_num($row['spending'] ?? 0);
+      $clicks = cg_num($row['clicks'] ?? 0);
+      $cpc = (float)($row['CPC'] ?? ($clicks > 0 ? $spend / $clicks : 0));
+      break;
+    }
+  }
+  $active = cg_active_country_ids($token, $cid, $day, $day);
+  $bids = (array)($campaign['bids'] ?? []);
+  $geo = 0;
+  foreach ($bids as $grp) if (is_array($grp)) $geo += count((array)($grp['countries'] ?? []));
+  return ['campaign'=>$campaign, 'status'=>(int)($campaign['status'] ?? -1),
+          'spend'=>$spend, 'clicks'=>$clicks, 'cpc'=>$cpc,
+          'active_geos'=>count($active), 'geo_in_kadam'=>$geo, 'day'=>$day];
+}
+function cg_set_status(string $token, int $cid, string $desired): array
+{
+  if (!in_array($desired, ['start','stop'], true)) throw new RuntimeException('Неизвестное действие статуса');
+  $path = $desired === 'start' ? '/campaigns/activate' : '/campaigns/pause';
+  $r = cg_http($path,'POST',['campaignIds'=>[$cid]],$token);
+  if ($r['http'] !== 200 || empty($r['json']['success'])) {
+    throw new RuntimeException('Kadam отклонил '.($desired === 'start' ? 'start' : 'stop').': '.substr($r['raw'],0,300));
+  }
+  $rb = cg_http('/campaigns/'.$cid,'GET',null,$token);
+  return ['ok'=>true, 'status'=>(int)(($rb['json']['data'] ?? [])['status'] ?? -1)];
+}
+function cg_set_limits(string $token, int $cid, array $post): array
+{
+  $c = cg_http('/campaigns/'.$cid,'GET',null,$token);
+  if ($c['http'] !== 200 || empty($c['json']['success'])) throw new RuntimeException('Не удалось прочитать campaign');
+  $payload = (array)($c['json']['data'] ?? []);
+  $keys = ['dayMoneyLimit','commonMoneyLimit','totalLossLimit','dayClickLimit','dayConversionsLimit'];
+  foreach ($keys as $k) {
+    if (!array_key_exists($k,$post)) continue;
+    $v = trim((string)$post[$k]);
+    if ($v === '') continue;
+    if (!is_numeric($v)) throw new RuntimeException($k.' должно быть числом');
+    $payload[$k] = (float)$v;
+  }
+  $v = cg_http('/campaigns/validate','POST',$payload,$token);
+  if ($v['http'] !== 200 || empty($v['json']['success'])) throw new RuntimeException('Лимиты не прошли validate: '.substr($v['raw'],0,300));
+  $u = cg_http('/campaigns/'.$cid.'/update','PUT',$payload,$token);
+  if ($u['http'] !== 200 || empty($u['json']['success'])) throw new RuntimeException('Лимиты не сохранены: HTTP '.$u['http'].' '.substr($u['raw'],0,300));
+  $rb = cg_http('/campaigns/'.$cid,'GET',null,$token);
+  $after = (array)(($rb['json']['data'] ?? []));
+  $out = ['status'=>$after['status'] ?? null];
+  foreach ($keys as $k) $out[$k] = $after[$k] ?? null;
+  return $out;
+}
+
 function cg_apply(mysqli $conn, int $cid, string $from, string $to): array {
   $token = cg_bearer($conn);
   if ($token === '') throw new RuntimeException('Нет Kadam bearer');
@@ -157,6 +221,29 @@ try {
 
 $fromSql = $conn->real_escape_string($fromDt->format('Y-m-d H:i:s'));
 $toSql   = $conn->real_escape_string($toDt->format('Y-m-d H:i:s'));
+
+$campaignId = cg_campaign_id($conn);
+$panelMsg = null; $panelErr = null; $buyPanel = null; $limits = null;
+$token = cg_bearer($conn);
+if ($_SERVER['REQUEST_METHOD'] ?? 'GET' === 'POST') {
+  $act = (string)req_param('action','');
+  try {
+    if ($act === 'campaign_status') {
+      $res = cg_set_status($token, $campaignId, (string)req_param('campaign_action',''));
+      $panelMsg = 'Статус РК обновлён, readback='.$res['status'].'.';
+    } elseif ($act === 'save_limits') {
+      $limits = cg_set_limits($token, $campaignId, $_POST);
+      $panelMsg = 'Глобальные лимиты сохранены. Статус readback='.$limits['status'].'.';
+    }
+  } catch (Throwable $e) {
+    $panelErr = $e->getMessage();
+  }
+}
+try {
+  if ($token !== '') $buyPanel = cg_campaign_summary($token, $campaignId);
+} catch (Throwable $e) {
+  $panelErr = ($panelErr ? $panelErr.'; ' : '').'Сводка Kadam: '.$e->getMessage();
+}
 
 $geoMsg = null; $geoErr = null; $geoResult = null;
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && (string)req_param('action','') === 'apply_geo_workaround') {
@@ -324,6 +411,53 @@ if ($res) {
 
 $totalCountries = count($rows);
 ?>
+
+<?php
+$statusLabels = [0=>'Paused', 1=>'Active', 10=>'Active', 120=>'No funds', 140=>'Blocked', 200=>'Moderation'];
+$campaignForLimits = $buyPanel['campaign'] ?? [];
+?>
+<?php if ($panelMsg !== null): ?><div class="alert alert-success"><?=h($panelMsg)?></div><?php endif; ?>
+<?php if ($panelErr !== null): ?><div class="alert alert-danger"><?=h($panelErr)?></div><?php endif; ?>
+
+<div class="card mb-3">
+  <div class="card-header d-flex justify-content-between align-items-center">
+    <span>Управление РК (Kadam v1)</span>
+    <span class="badge text-bg-secondary">Campaign <?=(int)$campaignId?></span>
+  </div>
+  <div class="card-body">
+    <div class="row g-2 mb-3">
+      <div class="col-6 col-md-2"><div class="card"><div class="card-body py-2"><div class="small text-muted">status РК</div><div class="h6 mb-0"><?=h($statusLabels[(int)($buyPanel['status'] ?? -1)] ?? ('status '.($buyPanel['status'] ?? 'n/a')))?></div></div></div></div>
+      <div class="col-6 col-md-2"><div class="card"><div class="card-body py-2"><div class="small text-muted">Гео в Kadam</div><div class="h6 mb-0"><?=number_format((int)($buyPanel['geo_in_kadam'] ?? 0))?></div></div></div></div>
+      <div class="col-6 col-md-2"><div class="card"><div class="card-body py-2"><div class="small text-muted">Спенд сегодня</div><div class="h6 mb-0"><?=number_format((float)($buyPanel['spend'] ?? 0), 2)?></div></div></div></div>
+      <div class="col-6 col-md-2"><div class="card"><div class="card-body py-2"><div class="small text-muted">Активных гео</div><div class="h6 mb-0"><?=number_format((int)($buyPanel['active_geos'] ?? 0))?></div></div></div></div>
+      <div class="col-6 col-md-2"><div class="card"><div class="card-body py-2"><div class="small text-muted">CPC средний</div><div class="h6 mb-0"><?=number_format((float)($buyPanel['cpc'] ?? 0), 6)?></div></div></div></div>
+      <div class="col-6 col-md-2"><div class="card"><div class="card-body py-2"><div class="small text-muted">Клики сегодня</div><div class="h6 mb-0"><?=number_format((int)($buyPanel['clicks'] ?? 0))?></div></div></div></div>
+    </div>
+
+    <div class="d-flex flex-wrap gap-2 align-items-center mb-3">
+      <form method="post" onsubmit="return confirm('Изменить статус РК?');">
+        <input type="hidden" name="action" value="campaign_status">
+        <button class="btn btn-sm btn-success" name="campaign_action" value="start" type="submit">START</button>
+        <button class="btn btn-sm btn-warning" name="campaign_action" value="stop" type="submit">STOP</button>
+      </form>
+      <span class="small text-muted">Метрики за <?=h((string)($buyPanel['day'] ?? ''))?> (UTC+3).</span>
+    </div>
+
+    <hr>
+    <form method="post" class="row g-2 align-items-end">
+      <input type="hidden" name="action" value="save_limits">
+      <div class="col-12 small fw-semibold">Глобальные лимиты по РК</div>
+      <?php foreach (['dayMoneyLimit'=>'День $', 'commonMoneyLimit'=>'Общий $', 'totalLossLimit'=>'Убыток $', 'dayClickLimit'=>'Клики/день', 'dayConversionsLimit'=>'Конверсии/день'] as $k=>$label): ?>
+        <div class="col-6 col-md-2">
+          <label class="form-label small mb-0"><?=h($label)?></label>
+          <input class="form-control form-control-sm" type="number" step="0.000001" name="<?=h($k)?>" value="<?=h((string)($campaignForLimits[$k] ?? ''))?>">
+        </div>
+      <?php endforeach; ?>
+      <div class="col-12 col-md-2"><button class="btn btn-sm btn-outline-primary w-100" type="submit">Сохранить лимиты</button></div>
+      <div class="col-12 small text-muted">Сохранение лимитов идёт через validate + PUT /campaigns/{id}/update и может отправить РК на перемодерацию.</div>
+    </form>
+  </div>
+</div>
 
 <h2 class="mb-4">Countries (GEO) — lead2 only</h2>
 
