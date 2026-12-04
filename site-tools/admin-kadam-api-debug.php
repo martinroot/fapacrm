@@ -65,9 +65,12 @@ try {
   foreach ($bids as $grp) if (is_array($grp)) foreach ((array)($grp['countries'] ?? []) as $x) $allIds[(int)$x] = (int)$x;
   $allIds = array_values($allIds);
   $keepId = 119; // SA
-  $ops = [];
-  foreach ($allIds as $id) if ($id !== $keepId) $ops[] = ['pathIds'=>[130,$id], 'action'=>'off'];
-  $ops[] = ['pathIds'=>[130,$keepId], 'action'=>'set', 'mode'=>'fixed', 'bid'=>'0.000100'];
+  $offPathIds = [];
+  foreach ($allIds as $id) if ($id !== $keepId) { $offPathIds[] = 130; $offPathIds[] = (int)$id; }
+  $ops = [
+    ['pathIds'=>$offPathIds, 'action'=>'off'],
+    ['pathIds'=>[130,$keepId], 'action'=>'set', 'mode'=>'fixed', 'bid'=>'0.000100'],
+  ];
   $offAllExceptSaBody = json_encode(['campaignIds'=>[$cid], 'bids'=>$ops], JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES|JSON_PRETTY_PRINT);
 
   if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') {
@@ -115,7 +118,7 @@ try {
 <div class="card mb-3">
   <div class="card-body">
     <div class="small text-muted mb-2">
-      По умолчанию загружен запрос: <b>все страны OFF, SA — ставка</b>. Body редактируется вручную. Токен подставляется сервером и не показывается.
+      По умолчанию загружен запрос: <b>первый элемент bids — все страны OFF, второй — ставка SA</b>. Body редактируется вручную. Токен подставляется сервером и не показывается.
     </div>
     <form method="post" onsubmit="return confirm('Отправить запрос в Kadam?');">
       <input type="hidden" name="action" value="debug_call">
