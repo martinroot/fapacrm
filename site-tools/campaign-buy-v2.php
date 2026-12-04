@@ -1,0 +1,361 @@
+<?php
+declare(strict_types=1);
+/** Site-owned buy automation v2: Kadam v1 cost + MyBid MCP revenue, settings and run log. */
+require_once __DIR__ . '/../config.php';
+require_once __DIR__ . '/../../site-tools/MyBidMcpSite.php';
+
+const B2_ALGO = 'site_buy_v2_kadam_v1_mybid_mcp_v1';
+const B2_KADAM = 'https://partners.kadam.net/api/v1';
+const B2_SETTING_DEFAULTS = [
+  'kadam_campaign_id' => 948645,
+  'mybid_tag_id' => 451024,
+  'freq' => 2.5,
+  'bid_min' => 0.0001,
+  'bid_max' => 0.0002,
+  'bid_step' => 0.00001,
+  'roi_target' => 100.0,
+  'roi_stop' => -80.0,
+  'min_spend_off' => 0.20,
+  'safe_pad' => 0.90,
+  'max_loss_usd' => 0.50,
+  'window_days' => 14,
+];
+
+function b2_sql_val($v): string
+{
+  return $v === null ? 'NULL' : "'" . addslashes((string)$v) . "'";
+}
+
+function b2_settings(mysqli $db): array
+{
+  $out = B2_SETTING_DEFAULTS;
+  $q = $db->query('SELECT setting_key,setting_value FROM site_buy_settings');
+  if ($q) while ($r = $q->fetch_assoc()) {
+    $k = (string)($r['setting_key'] ?? '');
+    if (array_key_exists($k, $out)) $out[$k] = (string)($r['setting_value'] ?? $out[$k]);
+  }
+  return $out;
+}
+
+function b2_save_settings(mysqli $db, array $post): void
+{
+  foreach (array_keys(B2_SETTING_DEFAULTS) as $k) {
+    if (!array_key_exists($k, $post)) continue;
+    $v = trim((string)$post[$k]);
+    if ($v === '') continue;
+    if (!is_numeric($v)) throw new RuntimeException('Setting ' . $k . ' must be numeric');
+    $st = $db->prepare('INSERT INTO site_buy_settings(setting_key,setting_value) VALUES(?,?) ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value)');
+    $st->bind_param('ss', $k, $v);
+    $st->execute();
+    $st->close();
+  }
+}
+
+function b2_log(mysqli $db, string $action, array $sourceStatus, array $detail, bool $ok, ?string $error, string $from, string $to): void
+{
+  $actor = (string)($_SERVER['PHP_AUTH_USER'] ?? 'admin');
+  $algo = B2_ALGO;
+  $json = json_encode($sourceStatus, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+  $det = json_encode($detail, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+  $fromVal = $from; $toVal = $to;
+  $st = $db->prepare('INSERT INTO site_buy_log(created_at,actor,action,algorithm,window_from,window_to,source_status,countries,detail,ok,error) VALUES(NOW(6),?,?,?,?,?,?,?,?,?,?)');
+  $countries = (int)($detail['countries'] ?? 0);
+  $okInt = $ok ? 1 : 0;
+  $st->bind_param('ssssssisis', $actor, $action, $algo, $fromVal, $toVal, $json, $countries, $det, $okInt, $error);
+  $st->execute();
+  $st->close();
+}
+
+function b2_http(string $url, string $method, ?array $body, ?string $token): array
+{
+  $h = ['Content-Type: application/json', 'Accept: application/json'];
+  if ($token !== null) $h[] = 'Authorization: Bearer ' . $token;
+  $ch = curl_init($url);
+  $opt = [CURLOPT_CUSTOMREQUEST => $method, CURLOPT_RETURNTRANSFER => 1, CURLOPT_TIMEOUT => 60, CURLOPT_CONNECTTIMEOUT => 10, CURLOPT_HTTPHEADER => $h, CURLOPT_ENCODING => ''];
+  if ($body !== null) $opt[CURLOPT_POSTFIELDS] = json_encode($body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+  curl_setopt_array($ch, $opt);
+  $raw = curl_exec($ch);
+  $http = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+  curl_close($ch);
+  return ['http' => $http, 'raw' => $raw === false ? '' : (string)$raw];
+}
+
+function b2_bearer(mysqli $db): string
+{
+  $q = $db->query('SELECT bearer FROM fapacrm.v_babe_kadam_bearer LIMIT 1');
+  $r = $q ? $q->fetch_assoc() : null;
+  return trim((string)($r['bearer'] ?? ''));
+}
+
+function b2_geo(mysqli $db): array
+{
+  $rid2cc = []; $cc2rid = [];
+  $q = $db->query('SELECT kadam_id,cc FROM fapacrm.v_babe_kadam_geolist');
+  if ($q) while ($r = $q->fetch_assoc()) {
+    $rid = (int)($r['kadam_id'] ?? 0);
+    $cc = strtoupper(trim((string)($r['cc'] ?? '')));
+    if ($rid > 0 && $cc !== '') { $rid2cc[$rid] = $cc; $cc2rid[$cc] = $rid; }
+  }
+  return [$rid2cc, $cc2rid, array_values($cc2rid) === [] ? array_keys($cc2rid) : array_keys($cc2rid)];
+}
+
+function b2_kadam_today(mysqli $db, array $rid2cc, int $campaignId, string $day): array
+{
+  $token = b2_bearer($db);
+  if ($token === '') return ['by' => [], 'status' => 'error', 'rows' => 0, 'error' => 'bearer_missing'];
+  $body = ['page' => 1, 'perPage' => 500,
+    'groups' => ['traffic_region'], 'metrics' => ['traffic_clicks', 'finance_moneyOut'],
+    'filters' => ['dateFrom' => $day, 'dateTo' => $day, 'timezone' => 3,
+      'filters' => [['id' => 'advertiser_campaign', 'type' => 'list', 'include' => [$campaignId]]]],
+    'sort' => ['finance_moneyOut' => 'desc']];
+  $r = b2_http(B2_KADAM . '/custom-reports/data', 'POST', $body, $token);
+  $j = json_decode($r['raw'], true);
+  if ($r['http'] !== 200 || !is_array($j) || empty($j['success'])) {
+    return ['by' => [], 'status' => 'error', 'rows' => 0, 'error' => 'http_' . $r['http']];
+  }
+  $name2rid = [];
+  $q = $db->query('SELECT kadam_id,title FROM fapacrm.v_babe_kadam_geolist');
+  if ($q) while ($g = $q->fetch_assoc()) $name2rid[strtolower(trim((string)($g['title'] ?? '')))] = (int)($g['kadam_id'] ?? 0);
+  $by = []; $rows = (array)($j['data']['rows'] ?? []);
+  foreach ($rows as $row) {
+    if (!is_array($row)) continue;
+    $name = strtolower(trim((string)($row['traffic_region']['value'] ?? '')));
+    $rid = (int)($name2rid[$name] ?? 0);
+    $cc = (string)($rid2cc[$rid] ?? '');
+    if ($cc === '') continue;
+    if (!isset($by[$cc])) $by[$cc] = ['clicks' => 0, 'spend' => 0.0];
+    $by[$cc]['clicks'] += (int)($row['traffic_clicks']['value'] ?? 0);
+    $by[$cc]['spend'] += (float)($row['finance_moneyOut']['value'] ?? 0);
+  }
+  return ['by' => $by, 'status' => 'ok', 'rows' => count($rows)];
+}
+
+function b2_mybid_range(int $tagId, string $from, string $to, bool $fresh): array
+{
+  if (!MyBidMcpSite::available()) return ['by' => [], 'status' => 'error', 'rows' => 0, 'error' => 'token_missing'];
+  try {
+    $d = MyBidMcpSite::range($tagId, $from, $to, ['country'], $fresh);
+  } catch (Throwable $e) {
+    return ['by' => [], 'status' => 'error', 'rows' => 0, 'error' => substr($e->getMessage(), 0, 120)];
+  }
+  $by = [];
+  foreach ((array)($d['rows'] ?? []) as $r) {
+    if (!is_array($r)) continue;
+    $cc = strtoupper(trim((string)($r['country'] ?? '')));
+    if ($cc === '' || strlen($cc) > 3) continue;
+    if (!isset($by[$cc])) $by[$cc] = ['rev' => 0.0, 'impr' => 0, 'clicks' => 0];
+    $by[$cc]['rev'] += (float)($r['money'] ?? 0);
+    $by[$cc]['impr'] += (int)($r['impressions'] ?? 0);
+    $by[$cc]['clicks'] += (int)($r['clicks'] ?? 0);
+  }
+  return ['by' => $by, 'status' => !empty($d['truncated']) ? 'partial' : 'ok', 'rows' => count((array)($d['rows'] ?? [])),
+          'fetched_at' => $d['fetched_at'] ?? null, 'cached' => !empty($d['cached'])];
+}
+
+function b2_algo(array $ctx, array $s): array
+{
+  $kT = (array)($ctx['kadam']['today'] ?? []);
+  $mT = (array)($ctx['mybid']['today'] ?? []);
+  $m14 = (array)($ctx['mybid']['window'] ?? []);
+  $freq = max(1.0, min(6.0, (float)($s['freq'] ?? 2.5)));
+  $bidMin = (float)($s['bid_min'] ?? 0.0001);
+  $bidMax = (float)($s['bid_max'] ?? 0.0002);
+  $bidStep = max(0.000001, (float)($s['bid_step'] ?? 0.00001));
+  $roiTarget = max(1.0, (float)($s['roi_target'] ?? 100));
+  $roiStop = (float)($s['roi_stop'] ?? -80);
+  $minSpend = (float)($s['min_spend_off'] ?? 0.2);
+  $safePad = (float)($s['safe_pad'] ?? 0.9);
+  $maxLoss = (float)($s['max_loss_usd'] ?? 0.5);
+  $force = ((string)($_POST['force'] ?? '') === '1');
+  $valueShare = 100.0 / (100.0 + $roiTarget);
+
+  $ct = []; $rows = [];
+  $ccs = array_unique(array_merge(array_keys($kT), array_keys($mT), array_keys($m14)));
+  sort($ccs);
+  foreach ($ccs as $cc) {
+    $clicks = (int)($kT[$cc]['clicks'] ?? 0);
+    $spend = (float)($kT[$cc]['spend'] ?? 0);
+    $rev = (float)($mT[$cc]['rev'] ?? 0);
+    $impr = (int)($mT[$cc]['impr'] ?? 0);
+    $rev14 = (float)($m14[$cc]['rev'] ?? 0);
+    $impr14 = (int)($m14[$cc]['impr'] ?? 0);
+    $roi = $spend > 0 ? (($rev - $spend) / $spend * 100.0) : null;
+    $eCPM14 = $impr14 > 0 ? ($rev14 / $impr14 * 1000.0) : 0.0;
+    $epu = $impr14 > 0 ? ($rev14 / $impr14 * $freq) : 0.0;
+    $bid = $epu * $valueShare * $safePad;
+    $bid = max($bidMin, min($bidMax, $bid));
+    $bid = floor($bid / $bidStep + 1e-12) * $bidStep;
+    $bid = (float)number_format($bid, 6, '.', '');
+    $status = 'LIMIT';
+    if ($roi !== null && $spend >= $minSpend && ($roi <= $roiStop || ($spend - $rev) >= $maxLoss)) $status = 'OFF';
+    if ($status !== 'OFF' && $bid >= $bidMin && $eCPM14 > 0 && $spend > 0 && $clicks > 0) $status = 'ON';
+    if ($force && $status !== 'OFF' && $eCPM14 > 0) $status = 'ON';
+    $rid = (int)($ctx['geo']['cc_to_kadam_id'][$cc] ?? 0);
+    if ($status === 'ON' && $rid > 0) $ct[$rid] = ['bid' => $bid, 'leadCost' => 0.01];
+    elseif ($status === 'ON') $status = 'LIMIT';
+    $rows[] = ['cc' => $cc, 'clicks' => $clicks, 'spend' => $spend, 'rev' => $rev, 'impr' => $impr,
+      'roi' => $roi, 'rev14' => $rev14, 'impr14' => $impr14, 'ecpm14' => $eCPM14,
+      'epu' => $epu, 'bid' => $bid, 'status' => $status];
+  }
+  usort($rows, fn($a, $b) => $b['spend'] <=> $a['spend']);
+  return ['rows' => $rows, 'countryTarget' => $ct, 'freq' => $freq];
+}
+
+function b2_kadam_update(mysqli $db, int $campaignId, array $ct): array
+{
+  if (!$ct) return ['ok' => false, 'error' => 'empty_target', 'raw' => ''];
+  $token = b2_bearer($db);
+  if ($token === '') return ['ok' => false, 'error' => 'bearer_missing', 'raw' => ''];
+  $base = B2_KADAM . '/campaigns/' . $campaignId;
+  $g = b2_http($base, 'GET', null, $token);
+  $j = json_decode($g['raw'], true);
+  if ($g['http'] !== 200 || !is_array($j) || empty($j['success'])) return ['ok' => false, 'error' => 'get_failed', 'raw' => substr($g['raw'], 0, 200)];
+  $bids = (array)($j['data']['bids'] ?? []);
+  if (!$bids) $bids = [['bid' => 0.0001, 'leadCost' => 0.01, 'countries' => []]];
+  $first = null;
+  foreach ($bids as $i => $grp) if (isset($grp['countries']) && is_array($grp['countries'])) { $first = $i; break; }
+  if ($first === null) { $bids[] = ['bid' => 0.0001, 'leadCost' => 0.01, 'countries' => []]; $first = count($bids) - 1; }
+  $rids = array_map('intval', array_keys($ct));
+  foreach ($bids as $i => &$grp) if (isset($grp['countries']) && is_array($grp['countries'])) $grp['countries'] = array_values(array_diff($grp['countries'], $rids));
+  unset($grp);
+  foreach ($ct as $rid => $v) {
+    $bids[$first]['countries'][] = (int)$rid;
+    $bids[$first]['bid'] = (float)$v['bid'];
+    $bids[$first]['leadCost'] = (float)($v['leadCost'] ?? 0.01);
+  }
+  $bids[$first]['countries'] = array_values(array_unique(array_map('intval', $bids[$first]['countries'])));
+  $p = b2_http($base . '/bid', 'PUT', ['bids' => $bids], $token);
+  return ['ok' => $p['http'] === 200, 'error' => $p['http'] === 200 ? null : 'put_failed_' . $p['http'], 'raw' => substr($p['raw'], 0, 300)];
+}
+
+$msg = ''; $err = ''; $rows = []; $dec = []; $source = []; $log = [];
+try {
+  $db = db_connect();
+  $settings = b2_settings($db);
+  $campaignId = (int)$settings['kadam_campaign_id'];
+  $tagId = (int)$settings['mybid_tag_id'];
+  $days = max(1, min(32, (int)$settings['window_days']));
+  $to = gmdate('Y-m-d');
+  $from = gmdate('Y-m-d', strtotime($to . ' -' . ($days - 1) . ' days'));
+
+  if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && ($_POST['action'] ?? '') === 'save_settings') {
+    b2_save_settings($db, $_POST);
+    $settings = b2_settings($db);
+    $campaignId = (int)$settings['kadam_campaign_id'];
+    $tagId = (int)$settings['mybid_tag_id'];
+    $msg = 'Настройки закупа сохранены.';
+    b2_log($db, 'settings', [], ['keys' => array_keys($_POST)], true, null, $from, $to);
+  }
+
+  [$rid2cc, $cc2rid, $allcc] = b2_geo($db);
+  $fresh = (($_POST['action'] ?? '') === 'run');
+  $kadam = b2_kadam_today($db, $rid2cc, $campaignId, $to);
+  $mbToday = b2_mybid_range($tagId, $to, $to, $fresh);
+  $mbWindow = b2_mybid_range($tagId, $from, $to, $fresh);
+  $source = ['kadam' => $kadam['status'], 'mybid_today' => $mbToday['status'], 'mybid_window' => $mbWindow['status']];
+  $ctx = ['geo' => ['all_cc' => $allcc, 'cc_to_kadam_id' => $cc2rid], 'kadam' => ['today' => $kadam['by']],
+          'mybid' => ['today' => $mbToday['by'], 'window' => $mbWindow['by']]];
+  $dec = b2_algo($ctx, $settings);
+  $rows = $dec['rows'];
+
+  if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && ($_POST['action'] ?? '') === 'run') {
+    $apply = (string)($_POST['apply'] ?? '') === '1';
+    $canApply = $apply && $source['kadam'] === 'ok' && $source['mybid_today'] === 'ok' && $source['mybid_window'] === 'ok';
+    $upd = ['ok' => false, 'error' => 'dry_run', 'raw' => ''];
+    if ($canApply) $upd = b2_kadam_update($db, $campaignId, (array)$dec['countryTarget']);
+    $detail = ['countries' => count((array)$dec['countryTarget']), 'apply' => $apply, 'update' => $upd,
+               'sources' => $source, 'campaign_id' => $campaignId, 'mybid_tag_id' => $tagId];
+    $ok = $apply ? !empty($upd['ok']) : true;
+    b2_log($db, $apply ? 'apply' : 'dry', $source, $detail, $ok, $upd['error'] ?? null, $from, $to);
+    if (!$apply) $msg = 'Тестовый запуск: Kadam не менялся.';
+    elseif ($ok) $msg = 'Автоматизация применена: обновлены ставки ' . count((array)$dec['countryTarget']) . ' гео.';
+    else $err = 'Kadam отклонил обновление: ' . (string)($upd['error'] ?? 'unknown');
+  }
+
+  $q = $db->query('SELECT * FROM site_buy_log ORDER BY id DESC LIMIT 30');
+  if ($q) while ($r = $q->fetch_assoc()) $log[] = $r;
+} catch (Throwable $e) {
+  $err = $e->getMessage();
+}
+?>
+<div class="d-flex justify-content-between align-items-center mb-3">
+  <h3 class="mb-0">🎯 Настройки закупа — сайт</h3>
+  <a class="btn btn-sm btn-outline-secondary" href="menu.php?page=dashboard">← Назад</a>
+</div>
+<?php if ($msg !== ''): ?><div class="alert alert-success"><?=h($msg)?></div><?php endif; ?>
+<?php if ($err !== ''): ?><div class="alert alert-danger"><?=h($err)?></div><?php endif; ?>
+
+<div class="card mb-3">
+  <div class="card-header">Параметры</div>
+  <div class="card-body">
+    <form method="post" class="row g-2">
+      <input type="hidden" name="action" value="save_settings">
+      <?php foreach (['kadam_campaign_id','mybid_tag_id','freq','bid_min','bid_max','bid_step','roi_target','roi_stop','min_spend_off','safe_pad','max_loss_usd','window_days'] as $k): ?>
+        <div class="col-6 col-md-3">
+          <label class="form-label small mb-0"><?=h($k)?></label>
+          <input class="form-control form-control-sm" name="<?=h($k)?>" value="<?=h((string)($settings[$k] ?? ''))?>">
+        </div>
+      <?php endforeach; ?>
+      <div class="col-12"><button class="btn btn-sm btn-primary" type="submit">Сохранить параметры</button></div>
+    </form>
+  </div>
+</div>
+
+<div class="card mb-3">
+  <div class="card-body">
+    <div class="small">Источники: Kadam <b><?=h((string)($source['kadam'] ?? 'n/a'))?></b>
+      | MyBid today <b><?=h((string)($source['mybid_today'] ?? 'n/a'))?></b>
+      | MyBid <?=(int)($settings['window_days'] ?? 14)?>d <b><?=h((string)($source['mybid_window'] ?? 'n/a'))?></b></div>
+    <div class="small text-muted">Window: <?=h((string)($from ?? ''))?> → <?=h((string)($to ?? ''))?> | Kadam campaign <?=(int)($campaignId ?? 0)?> | MyBid tag <?=(int)($tagId ?? 0)?></div>
+    <form method="post" class="mt-2" onsubmit="return confirm('Запустить автоматизацию и применить ставки?');">
+      <input type="hidden" name="action" value="run">
+      <label class="me-3"><input type="checkbox" name="apply" value="1"> применить к Kadam</label>
+      <label class="me-3"><input type="checkbox" name="force" value="1"> force ON</label>
+      <button class="btn btn-sm btn-warning" type="submit">Запустить автоматизацию</button>
+    </form>
+  </div>
+</div>
+
+<div class="table-responsive mb-4">
+  <table class="table table-sm table-striped">
+    <thead><tr><th>CC</th><th class="text-end">Клики</th><th class="text-end">Расход Kadam</th><th class="text-end">Доход MyBid</th><th class="text-end">ROI</th><th class="text-end">Impr14</th><th class="text-end">Rev14</th><th class="text-end">eCPM14</th><th class="text-end">Bid</th><th>Статус</th></tr></thead>
+    <tbody>
+    <?php foreach ($rows as $r): ?>
+      <tr class="<?=($r['status'] === 'ON' ? 'table-success' : ($r['status'] === 'OFF' ? 'table-danger' : ''))?>">
+        <td><?=h((string)$r['cc'])?></td>
+        <td class="text-end"><?=number_format((int)$r['clicks'])?></td>
+        <td class="text-end"><?=number_format((float)$r['spend'], 4)?></td>
+        <td class="text-end"><?=number_format((float)$r['rev'], 6)?></td>
+        <td class="text-end"><?=($r['roi'] === null ? '-' : number_format((float)$r['roi'], 1) . '%')?></td>
+        <td class="text-end"><?=number_format((int)$r['impr14'])?></td>
+        <td class="text-end"><?=number_format((float)$r['rev14'], 6)?></td>
+        <td class="text-end"><?=number_format((float)$r['ecpm14'], 4)?></td>
+        <td class="text-end"><?=number_format((float)$r['bid'], 6)?></td>
+        <td><?=h((string)$r['status'])?></td>
+      </tr>
+    <?php endforeach; ?>
+    </tbody>
+  </table>
+</div>
+
+<div class="card mb-3">
+  <div class="card-header">Лог запуска автоматизации</div>
+  <div class="table-responsive">
+    <table class="table table-sm table-striped mb-0">
+      <thead><tr><th>Время</th><th>Кто</th><th>Действие</th><th>Гео</th><th>OK</th><th>Детали</th></tr></thead>
+      <tbody>
+      <?php if (!$log): ?><tr><td colspan="6" class="text-center text-muted">Запусков пока нет.</td></tr><?php endif; ?>
+      <?php foreach ($log as $l): ?>
+        <tr>
+          <td><?=h((string)$l['created_at'])?></td>
+          <td><?=h((string)($l['actor'] ?? ''))?></td>
+          <td><?=h((string)$l['action'])?></td>
+          <td class="text-end"><?=(int)$l['countries']?></td>
+          <td><?=((int)$l['ok'] === 1 ? '✅' : '❌')?></td>
+          <td class="small"><code><?=h(substr((string)($l['detail'] ?? ''), 0, 300))?></code></td>
+        </tr>
+      <?php endforeach; ?>
+      </tbody>
+    </table>
+  </div>
+</div>
