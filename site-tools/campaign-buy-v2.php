@@ -361,15 +361,6 @@ try {
   $to = gmdate('Y-m-d');
   $from = gmdate('Y-m-d', strtotime($to . ' -' . ($days - 1) . ' days'));
 
-  if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && ($_POST['action'] ?? '') === 'save_settings' && !kadam_api_write_locked()) {
-    b2_save_settings($db, $_POST);
-    $settings = b2_settings($db);
-    $campaignId = (int)$settings['kadam_campaign_id'];
-    $tagId = (int)$settings['mybid_tag_id'];
-    $msg = 'Настройки закупа сохранены.';
-    b2_log($db, 'settings', [], ['keys' => array_keys($_POST)], true, null, $from, $to);
-  }
-
   [$rid2cc, $cc2rid, $allcc] = b2_geo($db);
   $state = b2_campaign_state($db, $campaignId);
   $overrides = b2_geo_overrides($db);
@@ -389,40 +380,6 @@ try {
     b2_log($db, 'geo_overrides', [], ['saved' => $saved, 'cc' => array_keys($overrides)], true, null, $from, $to);
   }
 
-  if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && ($_POST['action'] ?? '') === 'save_bid_status' && !kadam_api_write_locked()) {
-    $results = [];
-    $details = ['campaign_id' => $campaignId, 'bid' => null, 'status' => null];
-    $bidRaw = trim((string)($_POST['bid'] ?? ''));
-    if ($bidRaw !== '' && !is_numeric($bidRaw)) throw new RuntimeException('Bid должен быть числом');
-    if ($bidRaw !== '') {
-      $newBid = (float)$bidRaw;
-      if ($newBid <= 0 || $newBid > 1) throw new RuntimeException('Bid вне диапазона (0..1)');
-      if (abs($newBid - (float)($state['bid'] ?? 0)) >= 1e-9) {
-        $results['bid'] = b2_set_campaign_bid($db, $campaignId, $newBid);
-        $details['bid'] = $newBid;
-      } else {
-        $results['bid'] = ['ok' => true, 'error' => null, 'unchanged' => true];
-        $details['bid'] = $newBid;
-      }
-    }
-    $desired = (string)($_POST['campaign_status'] ?? 'keep');
-    if (in_array($desired, ['active', 'paused'], true)) {
-      if ($desired !== (string)($state['status_class'] ?? '')) {
-        $results['status'] = b2_set_campaign_status($db, $campaignId, $desired);
-      } else {
-        $results['status'] = ['ok' => true, 'error' => null, 'unchanged' => true];
-      }
-      $details['status'] = $desired;
-    }
-    $okAll = true;
-    foreach ($results as $res) if (empty($res['ok'])) $okAll = false;
-    $state = b2_campaign_state($db, $campaignId);
-    b2_log($db, 'bid_status', [], ['results' => $results] + $details, $okAll,
-      $okAll ? null : 'one_or_more_updates_failed', $from, $to);
-    if ($okAll) $msg = 'Bid и статус синхронизированы с Kadam.';
-    else $err = 'Не удалось применить bid/status: ' . json_encode($results, JSON_UNESCAPED_UNICODE);
-  }
-
   $fresh = false;
   $kadam = b2_kadam_today($db, $rid2cc, $campaignId, $to);
   $mbToday = b2_mybid_range($tagId, $to, $to, $fresh);
@@ -440,17 +397,6 @@ try {
   $activeBids = kbp_active_bids($overrides, $spendByCc, $cc2rid);
   $activeCc = array_values(array_map(fn($x) => (string)($x['cc'] ?? ''), $activeBids));
 
-  if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && ($_POST['action'] ?? '') === 'apply_country_payload' && !kadam_api_write_locked()) {
-    if (!$allRids) throw new RuntimeException('Не удалось прочитать список стран РК');
-    if ($source['kadam'] !== 'ok') throw new RuntimeException('Kadam источник недоступен: ' . $source['kadam']);
-    $upd = b2_apply_country_payload($db, $campaignId, $allRids, $activeBids);
-    $summary = sprintf('countries=%d off=%d active=%d http=%d status=%s', (int)$upd['countries'], (int)$upd['off'], (int)$upd['active'], (int)$upd['http'], empty($upd['ok']) ? 'FAIL' : 'OK');
-    $detail = ['summary' => $summary, 'countries' => (int)$upd['countries'], 'active' => $activeCc, 'error' => $upd['error'] ?? null];
-    b2_log($db, 'country_apply', $source, $detail, !empty($upd['ok']), $upd['error'] ?? null, $from, $to);
-    if (!empty($upd['ok'])) $msg = 'Ставки обновлены: ' . $summary;
-    else $err = 'Не удалось обновить ставки: ' . $summary . ' ' . (string)($upd['error'] ?? '');
-  }
-
   $q = $db->query("SELECT created_at,action,countries,ok,detail FROM site_buy_log WHERE action IN ('country_apply','country_save') ORDER BY id DESC LIMIT 5");
   if ($q) while ($r = $q->fetch_assoc()) $log[] = $r;
 } catch (Throwable $e) {
@@ -463,35 +409,6 @@ try {
 </div>
 <?php if ($msg !== ''): ?><div class="alert alert-success"><?=h($msg)?></div><?php endif; ?>
 <?php if ($err !== ''): ?><div class="alert alert-danger"><?=h($err)?></div><?php endif; ?>
-
-<div class="card mb-3">
-  <div class="card-header">Kadam-РК: bid и статус</div>
-  <div class="card-body">
-    <?php if (empty($state['ok'])): ?>
-      <div class="alert alert-warning mb-0">Не удалось прочитать текущее состояние Кампании: <?=h((string)($state['error'] ?? 'unknown'))?></div>
-    <?php else: ?>
-      <div class="small mb-2">
-        Campaign <b><?=(int)$campaignId?></b>: текущий bid <b><?=number_format((float)($state['bid'] ?? 0), 6)?></b>,
-        статус <b><?=h((string)($state['status_class'] ?? 'other'))?></b> (<?=(int)($state['status'] ?? -1)?>).
-      </div>
-      <form method="post" class="row g-2 align-items-end" onsubmit="return confirm('Применить bid и статус к Kadam?');">
-        <input type="hidden" name="action" value="save_bid_status">
-        <div class="col-6 col-md-3">
-          <label class="form-label small mb-0">Bid</label>
-          <input class="form-control form-control-sm" type="number" step="0.000001" min="0.000001" max="1" name="bid" value="<?=number_format((float)($state['bid'] ?? 0), 6, '.', '')?>">
-        </div>
-        <div class="col-6 col-md-3">
-          <label class="form-label small mb-0">Статус</label>
-          <select class="form-select form-select-sm" name="campaign_status">
-            <option value="active" <?=(($state['status_class'] ?? '') === 'active' ? 'selected' : '')?>>Active</option>
-            <option value="paused" <?=(($state['status_class'] ?? '') === 'paused' ? 'selected' : '')?>>Paused</option>
-          </select>
-        </div>
-        <div class="col-12 small text-muted">Kadam API write отключён. Статус и ставки только через <a href="menu.php?page=kadam_api_debug">Kadam API debug</a>.</div>
-      </form>
-    <?php endif; ?>
-  </div>
-</div>
 
 <div class="card mb-3">
   <div class="card-header">Управление гео — новый принцип</div>
@@ -539,22 +456,6 @@ try {
       }
       b2FillGeo(document.getElementById('geo_cc').value);
     </script>
-  </div>
-</div>
-
-<div class="card mb-3">
-  <div class="card-header">Параметры</div>
-  <div class="card-body">
-    <form method="post" class="row g-2">
-      <input type="hidden" name="action" value="save_settings">
-      <?php foreach (['kadam_campaign_id','mybid_tag_id','freq','bid_min','bid_max','bid_step','roi_target','roi_stop','min_spend_off','safe_pad','max_loss_usd','window_days'] as $k): ?>
-        <div class="col-6 col-md-3">
-          <label class="form-label small mb-0"><?=h($k)?></label>
-          <input class="form-control form-control-sm" name="<?=h($k)?>" value="<?=h((string)($settings[$k] ?? ''))?>">
-        </div>
-      <?php endforeach; ?>
-      <div class="col-12"><button class="btn btn-sm btn-primary" type="submit">Сохранить параметры</button></div>
-    </form>
   </div>
 </div>
 
