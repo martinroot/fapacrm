@@ -5,6 +5,12 @@ require_once __DIR__ . '/../config.php';
 $mybid = __DIR__ . '/../site-tools/MyBidMcpSite.php';
 if (!file_exists($mybid)) $mybid = __DIR__ . '/../../site-tools/MyBidMcpSite.php';
 require_once $mybid;
+$geoControl = __DIR__ . '/../site-tools/kadam-geo-control.php';
+if (!file_exists($geoControl)) $geoControl = __DIR__ . '/kadam-geo-control.php';
+require_once $geoControl;
+$bidPayload = __DIR__ . '/../site-tools/kadam-bid-payload.php';
+if (!file_exists($bidPayload)) $bidPayload = __DIR__ . '/kadam-bid-payload.php';
+require_once $bidPayload;
 
 const BSW_API = 'https://partners.kadam.net/api/v1';
 
@@ -30,7 +36,7 @@ function bsw_http(string $path, string $method, ?array $body, string $token): ar
 }
 function bsw_log(mysqli $db, string $summary, bool $ok): void
 {
-  $detail = json_encode(['summary' => $summary], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+  $detail = kgc_log_detail($summary);
   $st = $db->prepare("INSERT INTO site_buy_log(created_at,actor,action,algorithm,source_status,countries,detail,ok,error) VALUES(NOW(6),'cron','geo_stop','geo_stop_watch_v1',JSON_OBJECT('kadam','ok'),0,?,?,NULL)");
   $okInt = $ok ? 1 : 0;
   $st->bind_param('si', $detail, $okInt); $st->execute(); $st->close();
@@ -59,6 +65,11 @@ if ($q) while ($r = $q->fetch_assoc()) {
   $rid2cc[$rid] = $cc; $name2rid[strtolower(trim((string)$r['title']))] = $rid;
 }
 $spendByCc = [];
+$extResp = bsw_http('/stats/extended/bids?campaignIds%5B%5D=' . $campaignId . '&perPage=500', 'GET', null, $token);
+if ($extResp['http'] !== 200 || empty($extResp['json']['success'])) {
+  echo json_encode(['ok'=>false,'error'=>'extended_read_failed','http'=>$extResp['http']]); exit(1);
+}
+$activeRids = b2_extended_active((array)(($extResp['json']['data']['bids'] ?? [])), $campaignId);
 
 // run under flock from cron; this process performs at most one write batch per tick.
 $report = bsw_http('/custom-reports/data', 'POST', ['page'=>1,'perPage'=>500,'groups'=>['traffic_region'],'metrics'=>['traffic_clicks','finance_moneyOut'],
@@ -89,26 +100,32 @@ foreach ((array)($mb['rows'] ?? []) as $r) {
 }
 
 $targets = [];
+$alreadyOff = 0;
 $q = $db->query("SELECT cc,state,spend_limit FROM site_buy_geo_overrides WHERE state IN ('ON','LIMIT') ORDER BY cc");
 if ($q) while ($r = $q->fetch_assoc()) {
   $cc = strtoupper(trim((string)$r['cc']));
   $m = $spendByCc[$cc] ?? ['clicks'=>0,'spend'=>0.0];
   $rev = (float)($revByCc[$cc] ?? 0);
-  if (bsw_should_stop((int)$m['clicks'], (float)$m['spend'], $rev)) {
-    $targets[] = ['cc'=>$cc, 'clicks'=>(int)$m['clicks'], 'spend'=>(float)$m['spend'], 'revenue'=>$rev];
+  $rid = (int)array_search($cc, $rid2cc, true);
+  $active = $rid > 0 && isset($activeRids[$rid]);
+  $decision = kgc_decide((string)$r['state'], $active, (int)$m['clicks'], (float)$m['spend'], $rev,
+    ($r['spend_limit'] === null ? null : (float)$r['spend_limit']));
+  if (!$active) { $alreadyOff++; continue; }
+  if ($decision['status'] === 'OFF' && $decision['reason'] === 'negative') {
+    $targets[] = ['cc'=>$cc, 'rid'=>$rid, 'clicks'=>(int)$m['clicks'], 'spend'=>(float)$m['spend'],
+                  'revenue'=>$rev, 'reason'=>$decision['reason']];
   }
 }
-$summary = sprintf('day=%s checked=%d stop=%s', $day,
+$summary = sprintf('day=%s checked=%d stop=%s already_off=%d', $day,
   $db->query('SELECT COUNT(*) c FROM site_buy_geo_overrides WHERE state IN (\'ON\',\'LIMIT\')')->fetch_assoc()['c'] ?? 0,
-  $targets ? implode(',', array_column($targets, 'cc')) : 'none');
+  $targets ? implode(',', array_column($targets, 'cc')) : 'none', $alreadyOff);
 if (!$apply) { echo json_encode(['ok'=>true,'mode'=>'dry','stop'=>$targets,'summary'=>$summary], JSON_UNESCAPED_UNICODE); exit(0); }
 
 $ok = true;
 foreach ($targets as $t) {
-  $rid = 0;
-  foreach ($rid2cc as $r => $cc) if ($cc === $t['cc']) { $rid = $r; break; }
+  $rid = (int)($t['rid'] ?? 0);
   if ($rid <= 0) continue;
-  $r = bsw_http('/stats/extended/bids', 'PUT', ['campaignIds'=>[$campaignId], 'bids'=>[['pathIds'=>[130,$rid],'action'=>'off']]], $token);
+  $r = bsw_http('/stats/extended/bids', 'PUT', kgc_off_payload($campaignId, [$rid]), $token);
   if ($r['http'] < 200 || $r['http'] >= 300) { $ok = false; continue; }
   $st = $db->prepare("UPDATE site_buy_geo_overrides SET state='OFF' WHERE cc=?");
   $st->bind_param('s', $t['cc']); $st->execute(); $st->close();
