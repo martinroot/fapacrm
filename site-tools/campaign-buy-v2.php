@@ -5,6 +5,7 @@ require_once __DIR__ . '/../config.php';
 require_once __DIR__ . '/../site-tools/kadam-write-lock.php';
 require_once __DIR__ . '/../../site-tools/MyBidMcpSite.php';
 require_once __DIR__ . '/../site-tools/kadam-bid-payload.php';
+require_once __DIR__ . '/../site-tools/kadam-geo-control.php';
 
 const B2_ALGO = 'site_buy_v2_kadam_v1_mybid_mcp_v1';
 const B2_KADAM = 'https://partners.kadam.net/api/v1';
@@ -130,7 +131,7 @@ function b2_log(mysqli $db, string $action, array $sourceStatus, array $detail, 
   $actor = (string)($_SERVER['PHP_AUTH_USER'] ?? 'admin');
   $algo = B2_ALGO;
   $json = json_encode($sourceStatus, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-  $det = json_encode($detail, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+  $det = kgc_log_detail((string)($detail['summary'] ?? $action), $detail);
   $fromVal = $from; $toVal = $to;
   $st = $db->prepare('INSERT INTO site_buy_log(created_at,actor,action,algorithm,window_from,window_to,source_status,countries,detail,ok,error) VALUES(NOW(6),?,?,?,?,?,?,?,?,?,?)');
   $countries = (int)($detail['countries'] ?? 0);
@@ -271,20 +272,24 @@ function b2_algo(array $ctx, array $s, array $overrides = [], array $activeRids 
     $bid = floor($bid / $bidStep + 1e-12) * $bidStep;
     $bid = (float)number_format($bid, 6, '.', '');
     $ov = $overrides[$cc] ?? [];
-    // site_buy_geo_overrides.spend_limit is reused as a click_limit for today.
+    // spend_limit is a click limit, not USD.
     $clickLimit = isset($ov['spend_limit']) ? (float)$ov['spend_limit'] : null;
-    if (isset($ov['bid']) && $ov['bid'] !== null) $bid = (float)number_format((float)$ov['bid'], 6, '.', '');
+    if (isset($ov['bid']) && $ov['bid'] !== null) {
+      $bid = (float)number_format((float)$ov['bid'], 6, '.', '');
+    }
     $mode = (string)($ov['state'] ?? 'OFF');
     $rid = (int)($ctx['geo']['cc_to_kadam_id'][$cc] ?? 0);
     $kadamActive = $rid > 0 && isset($activeRids[$rid]);
-    $status = b2_geo_state($mode, $kadamActive, $clicks, $clickLimit);
-    if ($status !== 'OFF' && $roi !== null && $spend >= $minSpend && ($roi <= $roiStop || ($spend - $rev) >= $maxLoss)) $status = 'OFF';
+    $decision = kgc_decide($mode, $kadamActive, $clicks, $spend, $rev, $clickLimit);
+    $status = $decision['status'];
     if ($status === 'ON' && $rid > 0) $ct[$rid] = ['bid' => $bid, 'leadCost' => 0.01];
-    elseif ($status === 'ON') $status = 'LIMIT';
-    $rows[] = ['cc' => $cc, 'clicks' => $clicks, 'spend' => $spend, 'rev' => $rev, 'impr' => $impr,
-      'roi' => $roi, 'rev14' => $rev14, 'impr14' => $impr14, 'ecpm14' => $eCPM14,
-      'epu' => $epu, 'bid' => $bid, 'limit' => $clickLimit, 'mode' => $mode,
-      'kadam_active' => $kadamActive, 'status' => $status];
+    $rows[] = [
+      'cc'=>$cc, 'clicks'=>$clicks, 'spend'=>$spend, 'rev'=>$rev,
+      'impr'=>$impr, 'roi'=>$roi, 'rev14'=>$rev14, 'impr14'=>$impr14,
+      'ecpm14'=>$eCPM14, 'epu'=>$epu, 'bid'=>$bid, 'limit'=>$clickLimit,
+      'mode'=>kgc_mode($mode), 'kadam_active'=>$kadamActive,
+      'status'=>$status, 'reason'=>$decision['reason'],
+    ];
   }
   usort($rows, fn($a, $b) => $b['spend'] <=> $a['spend']);
   return ['rows' => $rows, 'countryTarget' => $ct, 'freq' => $freq];
@@ -392,10 +397,10 @@ try {
   $dec = b2_algo($ctx, $settings, $overrides, $activeRids);
   $rows = $dec['rows'];
 
-  $spendByCc = [];
-  foreach ((array)($kadam['by'] ?? []) as $cc => $v) $spendByCc[$cc] = (float)($v['spend'] ?? 0);
-  $activeBids = kbp_active_bids($overrides, $spendByCc, $cc2rid);
-  $activeCc = array_values(array_map(fn($x) => (string)($x['cc'] ?? ''), $activeBids));
+  $activeCc = array_values(array_filter(array_map(
+    fn($r) => $r['status'] === 'ON' ? (string)$r['cc'] : null,
+    $rows
+  )));
 
   $q = $db->query("SELECT created_at,action,countries,ok,detail FROM site_buy_log WHERE action IN ('country_apply','country_save') ORDER BY id DESC LIMIT 5");
   if ($q) while ($r = $q->fetch_assoc()) $log[] = $r;
@@ -508,6 +513,7 @@ try {
           <?php $st = (string)$r['status']; ?>
           <span class="badge <?=($st === 'ON' ? 'bg-success' : ($st === 'OFF' ? 'bg-danger' : 'bg-secondary'))?>"><?=h($st)?></span>
           <?php if (!empty($r['kadam_active'])): ?><div class="small text-success">в Kadam</div><?php else: ?><div class="small text-muted">не в Kadam</div><?php endif; ?>
+          <div class="small text-muted"><?=h((string)($r['reason'] ?? ''))?></div>
         </td>
       </tr>
     <?php endforeach; ?>
