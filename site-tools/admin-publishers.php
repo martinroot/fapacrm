@@ -228,10 +228,10 @@ if ($ratesHasGeo && $ratesHasRate2) {
 }
 
 /* ---------- rules: lead2-based BL ---------- */
-$minClicksBL = (int)req_param('min_clicks_bl', 20);
+$minClicksBL = (int)req_param('min_clicks_bl', pp_rule_value($conn, 'publisher_min_clicks', '20'));
 $minClicksBL = max(1, $minClicksBL);
 
-$maxCrPctBL  = (float)req_param('max_cr_pct_bl', 15.0);
+$maxCrPctBL  = (float)req_param('max_cr_pct_bl', pp_rule_value($conn, 'publisher_cr_pct', '15.00'));
 $maxCrPctBL  = max(0.0, $maxCrPctBL);
 $maxCrFrac   = $maxCrPctBL / 100.0;
 
@@ -244,6 +244,16 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && (string)req_param('actio
   pm_log($conn, $mode, 0, true, 'mode switched');
 }
 $labels = pp_labels($mode);
+$rulesMsg = '';
+
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && (string)req_param('action', '') === 'save_publisher_rules') {
+  pp_save_rules($conn, (int)req_param('min_clicks_bl', $minClicksBL), (float)req_param('max_cr_pct_bl', $maxCrPctBL));
+  $minClicksBL = (int)pp_rule_value($conn, 'publisher_min_clicks', '20');
+  $maxCrPctBL = (float)pp_rule_value($conn, 'publisher_cr_pct', '15.00');
+  $maxCrFrac = $maxCrPctBL / 100.0;
+  $rulesMsg = 'Правила сохранены: clicks ≥ ' . $minClicksBL . ', CR2 ≥ ' . number_format($maxCrPctBL, 2) . '%.';
+  pm_log($conn, $mode, 0, true, $rulesMsg);
+}
 
 /* revenue lead2 only: click.revenue first, else rates fallback */
 $revExpr   = "SUM(CASE WHEN c.lead2>0 THEN COALESCE(c.revenue, r.rate_val, 0) ELSE 0 END)";
@@ -502,6 +512,24 @@ if ($isCron) {
     </div>
     <button class="btn btn-sm btn-outline-primary" type="submit">Сменить режим</button>
     <span class="small text-muted">Сейчас: <b><?=h($mode)?></b>. Правило и подписи в таблице меняются вместе с режимом.</span>
+  </div>
+</form>
+
+<?php if ($rulesMsg !== ''): ?><div class="alert alert-success py-2 small"><?=h($rulesMsg)?></div><?php endif; ?>
+<form method="post" action="menu.php?page=publishers" class="card mb-3">
+  <div class="card-body d-flex flex-wrap align-items-end gap-2">
+    <input type="hidden" name="action" value="save_publisher_rules">
+    <div>
+      <label class="form-label small mb-0">Сохранить правила</label>
+      <div class="input-group input-group-sm">
+        <span class="input-group-text">Clicks ≥</span>
+        <input class="form-control" style="width:80px" type="number" min="1" name="min_clicks_bl" value="<?=h((string)$minClicksBL)?>">
+        <span class="input-group-text">CR2 ≥ %</span>
+        <input class="form-control" style="width:90px" type="number" step="0.1" min="0" max="100" name="max_cr_pct_bl" value="<?=h((string)$maxCrPctBL)?>">
+      </div>
+    </div>
+    <button class="btn btn-sm btn-outline-success" type="submit">Сохранить правила</button>
+    <span class="small text-muted">Значения по умолчанию хранятся в <code>site_buy_settings</code>.</span>
   </div>
 </form>
 

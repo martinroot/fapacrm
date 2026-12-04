@@ -42,6 +42,24 @@ function pp_save_mode(mysqli $conn, string $mode): string
   return $mode;
 }
 
+function pp_rule_value(mysqli $conn, string $key, string $default): string
+{
+  $q = $conn->query("SELECT setting_value FROM site_buy_settings WHERE setting_key='" . $conn->real_escape_string($key) . "' LIMIT 1");
+  $r = $q ? $q->fetch_assoc() : null;
+  $v = trim((string)($r['setting_value'] ?? $default));
+  return $v === '' ? $default : $v;
+}
+
+function pp_save_rules(mysqli $conn, int $minClicks, float $crPct): void
+{
+  if ($minClicks < 1) throw new RuntimeException('Clicks должен быть ≥ 1');
+  if ($crPct < 0 || $crPct > 100) throw new RuntimeException('CR2 должен быть в диапазоне 0..100');
+  $st = $conn->prepare("INSERT INTO site_buy_settings(setting_key,setting_value) VALUES('publisher_min_clicks',?) ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value)");
+  $v = (string)$minClicks; $st->bind_param('s', $v); $st->execute(); $st->close();
+  $st = $conn->prepare("INSERT INTO site_buy_settings(setting_key,setting_value) VALUES('publisher_cr_pct',?) ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value)");
+  $v = number_format($crPct, 2, '.', ''); $st->bind_param('s', $v); $st->execute(); $st->close();
+}
+
 function pm_log(mysqli $conn, string $mode, int $count, bool $ok, string $detail, string $from = '', string $to = ''): void
 {
   $mode = pp_mode_value($mode);
