@@ -4,8 +4,8 @@ function st_assert(bool $ok, string $msg): void { if (!$ok) { echo "FAIL {$msg}\
 
 $clear = file_get_contents(__DIR__ . '/../site-tools/admin-clicks-clear.php');
 st_assert(is_string($clear), 'clicks clear page exists');
-st_assert(str_contains($clear, 'CREATE TABLE'), 'clicks clear creates a rollback table');
-st_assert(str_contains($clear, 'DELETE FROM clicks'), 'clicks clear deletes from clicks');
+st_assert(str_contains($clear, 'TRUNCATE TABLE clicks'), 'clicks clear truncates clicks');
+st_assert(!str_contains($clear, 'clicks_clear_backup_'), 'clicks clear creates no backups');
 st_assert(str_contains($clear, 'CLEAR'), 'clicks clear requires typed confirmation');
 
 $kadam = file_get_contents(__DIR__ . '/../site-tools/admin-kadam-campaigns.php');
