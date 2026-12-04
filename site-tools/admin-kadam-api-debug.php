@@ -70,6 +70,12 @@ try {
   $ops[] = ['pathIds'=>[130,$keepId], 'action'=>'set', 'mode'=>'fixed', 'bid'=>'0.000100'];
   $offAllExceptSaBody = json_encode(['campaignIds'=>[$cid], 'bids'=>$ops], JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES|JSON_PRETTY_PRINT);
 
+  if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') {
+    $used['method'] = 'PUT';
+    $used['path'] = '/stats/extended/bids';
+    $used['body'] = $offAllExceptSaBody;
+  }
+
   if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && (string)($_POST['action'] ?? '') === 'debug_call') {
     $used['method'] = strtoupper(trim((string)($_POST['method'] ?? 'GET')));
     $used['path'] = trim((string)($_POST['path'] ?? ''));
@@ -109,8 +115,7 @@ try {
 <div class="card mb-3">
   <div class="card-body">
     <div class="small text-muted mb-2">
-      Base: <code><?=h(KA_BASE)?></code>. Токен подставляется сервером из защищённого представления и в ответе не печатается.
-      Разрешены только безопасные для отладки path-шаблоны с этой РК.
+      По умолчанию загружен запрос: <b>все страны OFF, SA — ставка</b>. Body редактируется вручную. Токен подставляется сервером и не показывается.
     </div>
     <form method="post" onsubmit="return confirm('Отправить запрос в Kadam?');">
       <input type="hidden" name="action" value="debug_call">
@@ -120,7 +125,7 @@ try {
           <select class="form-select form-select-sm" id="preset">
             <option value="bid">PUT /campaigns/{id}/bid</option>
             <option value="bid_ext_off">PUT /stats/extended/bids — off</option>
-            <option value="off_all_except_sa">PUT /stats/extended/bids — всё OFF + ставка SA</option>
+            <option value="off_all_except_sa" selected>PUT /stats/extended/bids — всё OFF + ставка SA</option>
             <option value="bid_ext_on">PUT /stats/extended/bids — on</option>
             <option value="bid_ext_remove">PUT /stats/extended/bids — remove</option>
             <option value="bid_ext_get">GET /stats/extended/bids</option>
