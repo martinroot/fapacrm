@@ -4,7 +4,9 @@ declare(strict_types=1);
 function pp_mode_value($v): string
 {
   $mode = strtoupper(trim((string)$v));
-  return in_array($mode, ['BL', 'WL'], true) ? $mode : 'BL';
+  if ($mode === 'BLACKLIST') return 'BL';
+  if ($mode === 'WHITELIST') return 'WL';
+  return in_array($mode, ['BL', 'WL'], true) ? $mode : 'WL';
 }
 
 function pp_labels(string $mode): array
@@ -29,7 +31,7 @@ function pp_mode(mysqli $conn): string
 {
   $q = $conn->query("SELECT setting_value FROM site_buy_settings WHERE setting_key='publisher_mode' LIMIT 1");
   $r = $q ? $q->fetch_assoc() : null;
-  return pp_mode_value($r['setting_value'] ?? 'BL');
+  return pp_mode_value($r['setting_value'] ?? 'WL');
 }
 
 function pp_save_mode(mysqli $conn, string $mode): string

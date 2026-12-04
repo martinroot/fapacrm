@@ -5,7 +5,7 @@ function pm_assert(bool $ok, string $msg): void { if (!$ok) { echo "FAIL {$msg}\
 
 pm_assert(pp_mode_value('wl') === 'WL', 'normalize WL');
 pm_assert(pp_mode_value('blacklist') === 'BL', 'normalize BL');
-pm_assert(pp_mode_value('') === 'BL', 'default BL');
+pm_assert(pp_mode_value('') === 'WL', 'default WL');
 
 $bl = pp_labels('BL');
 $wl = pp_labels('WL');
