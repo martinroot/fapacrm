@@ -14,5 +14,7 @@ st_assert(str_contains($kadam, '/campaigns/pause'), 'kadam page supports stop');
 st_assert(str_contains($kadam, '/campaigns/activate'), 'kadam page supports start');
 st_assert(str_contains($kadam, 'state'), 'kadam page reads campaign state');
 st_assert(str_contains($kadam, 'v_babe_kadam_bearer'), 'kadam page uses the protected bearer view');
+st_assert(str_contains($kadam, "const KC_DOMAIN = 'babeporntube.ru'"), 'kadam page targets only the site domain');
+st_assert(str_contains($kadam, 'kc_is_own_domain'), 'kadam page filters campaigns by domain');
 
 echo "PASS SiteAdminPages\n";

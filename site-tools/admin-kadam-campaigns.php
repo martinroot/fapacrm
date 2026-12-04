@@ -5,6 +5,7 @@ require_once __DIR__ . '/../config.php';
 
 const KC_BASE = 'https://partners.kadam.net/api/v1';
 const KC_TARGET_CAMPAIGN = 948645;
+const KC_DOMAIN = 'babeporntube.ru';
 
 function kc_bearer(): string
 {
@@ -57,6 +58,14 @@ function kc_status(array $c): string
   return $map[$s] ?? ('status ' . $s);
 }
 
+function kc_is_own_domain(array $c): bool
+{
+  $host = strtolower(trim((string)parse_url((string)($c['url'] ?? ''), PHP_URL_HOST)));
+  $host = preg_replace('/^www\./', '', $host);
+  if ($host === KC_DOMAIN) return true;
+  return strtolower(trim((string)($c['name'] ?? ''))) === KC_DOMAIN;
+}
+
 $msg = '';
 $err = '';
 try {
@@ -77,25 +86,28 @@ try {
   }
 
   if (kc_bearer() === '') throw new RuntimeException('Нет Kadam bearer в CRM');
-  $q = trim((string)($_GET['q'] ?? ''));
   $archive = (int)($_GET['archive'] ?? 0);
   $filters = ['archive' => $archive];
-  if ($q !== '') $filters['searchQuery'] = $q;
   $r = kc_http('/campaigns', 'POST', ['page' => 1, 'perPage' => 500, 'filters' => $filters]);
   $j = json_decode($r['raw'], true);
   if (!is_array($j) || empty($j['success'])) {
     throw new RuntimeException('Kadam list failed: HTTP ' . $r['http'] . ' ' . substr($r['raw'], 0, 300));
   }
   $data = (array)($j['data'] ?? []);
-  $rows = $data['items'] ?? $data['rows'] ?? [];
-  if (!is_array($rows)) $rows = [];
+  $allRows = $data['items'] ?? $data['rows'] ?? [];
+  if (!is_array($allRows)) $allRows = [];
+  $rows = [];
+  foreach ($allRows as $wrap) {
+    $c = is_array($wrap) && isset($wrap['campaign']) && is_array($wrap['campaign']) ? $wrap['campaign'] : $wrap;
+    if (is_array($c) && kc_is_own_domain($c)) $rows[] = $wrap;
+  }
 } catch (Throwable $e) {
   $err = $e->getMessage();
   $rows = [];
 }
 ?>
 <div class="d-flex justify-content-between align-items-center mb-3">
-  <h3 class="mb-0">📣 Kadam — кампании</h3>
+  <h3 class="mb-0">📣 Kadam — кампании <?=h(KC_DOMAIN)?></h3>
   <a class="btn btn-sm btn-outline-secondary" href="menu.php?page=dashboard">← Назад</a>
 </div>
 
@@ -104,14 +116,13 @@ try {
 
 <form class="row g-2 mb-3" method="get">
   <input type="hidden" name="page" value="kadam_campaigns">
-  <div class="col-auto"><input class="form-control form-control-sm" name="q" placeholder="Название / домен" value="<?=h($q ?? '')?>"></div>
   <div class="col-auto">
     <select class="form-select form-select-sm" name="archive">
       <option value="0" <?=(($archive ?? 0) === 0 ? 'selected' : '')?>>Активные</option>
       <option value="1" <?=(($archive ?? 0) === 1 ? 'selected' : '')?>>Архив</option>
     </select>
   </div>
-  <div class="col-auto"><button class="btn btn-sm btn-primary" type="submit">Найти</button></div>
+  <div class="col-auto"><button class="btn btn-sm btn-primary" type="submit">Показать</button></div>
 </form>
 
 <div class="small text-muted mb-2">Найдено: <?=count($rows)?></div>
