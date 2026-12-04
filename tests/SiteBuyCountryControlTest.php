@@ -20,7 +20,7 @@ kbp_assert(array_keys($active) === [119], 'only SA active; limit and off exclude
 
 $s = file_get_contents(__DIR__ . '/../site-tools/campaign-buy-v2.php');
 kbp_assert(is_string($s), 'campaign page exists');
-foreach (['geo_cc','geo_state','geo_limit','geo_bid','apply_country_payload','Последние 5','kadam-bid-payload.php'] as $needle) {
+foreach (['geo_cc','geo_state','geo_limit','geo_bid','Последние 5','kadam-bid-payload.php','kadam-geo-control.php'] as $needle) {
   kbp_assert(str_contains($s, $needle), 'campaign page has ' . $needle);
 }
 echo "PASS SiteBuyCountryControl\n";

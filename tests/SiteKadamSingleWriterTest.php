@@ -9,7 +9,7 @@ foreach (['campaign-buy-v2.php','admin-countries.php','admin-kadam-campaigns.php
   $s = file_get_contents($dir . $f);
   ksw_assert(is_string($s), $f . ' exists');
   ksw_assert(str_contains($s, 'kadam-write-lock.php'), $f . ' includes lock');
-  $ok = str_contains($s, 'kadam_api_write_locked()') || str_contains($s, 'Kadam writes disabled');
+  $ok = str_contains($s, 'kadam_api_write_locked()') || str_contains($s, 'Kadam API write отключён') || str_contains($s, 'Kadam writes disabled');
   ksw_assert($ok, $f . ' blocks Kadam writes');
 }
 $debug = file_get_contents($dir . 'admin-kadam-api-debug.php');

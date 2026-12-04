@@ -1,5 +1,15 @@
 # Kadam API —单一写入规则
 
+## Current stable contract
+
+- `kadam_api_debug` — единственная интерактивная страница записи в Kadam.
+- `babe-geo-stop-watch.php` — единственный автоматический Kadam writer; запускается каждую минуту через `/etc/cron.d/babe-geo-stop` с `--apply`.
+- Все остальные админ-страницы не пишут в Kadam.
+- Rule stop geo: Kadam clicks today `> 50` **and** MyBid revenue today `<` Kadam spend today → send `off` for that country.
+- Если Kadam/MyBid source error/partial — HOLD, записи нет.
+- `site_buy_log.detail` — JSON; всегда использовать `kgc_log_detail()`.
+- Перед изменением cron или live-правил сохранять `/etc/cron.d/babe-geo-stop` и соответствующую таблицу базы.
+
 ## 硬性规则
 
 - Kadam API 的写入**只允许**通过 `menu.php?page=kadam_api_debug` 或 `publishers` 页的单一 WL 按钮 (`action=publisher_wl_apply`)。
