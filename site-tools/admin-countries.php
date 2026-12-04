@@ -113,28 +113,35 @@ function cg_set_status(string $token, int $cid, string $desired): array
   $rb = cg_http('/campaigns/'.$cid,'GET',null,$token);
   return ['ok'=>true, 'status'=>(int)(($rb['json']['data'] ?? [])['status'] ?? -1)];
 }
-function cg_set_limits(string $token, int $cid, array $post): array
-{
-  $c = cg_http('/campaigns/'.$cid,'GET',null,$token);
-  if ($c['http'] !== 200 || empty($c['json']['success'])) throw new RuntimeException('Не удалось прочитать campaign');
-  $payload = (array)($c['json']['data'] ?? []);
-  $keys = ['dayMoneyLimit','commonMoneyLimit','totalLossLimit','dayClickLimit','dayConversionsLimit'];
-  foreach ($keys as $k) {
-    if (!array_key_exists($k,$post)) continue;
+function pbuy_defaults(): array {
+  return [
+    'kadam_campaign_id'=>948645, 'mybid_tag_id'=>451024, 'freq'=>2.5,
+    'bid_min'=>0.0001, 'bid_max'=>0.0002, 'bid_step'=>0.00001,
+    'roi_target'=>100.0, 'roi_stop'=>-80.0, 'min_spend_off'=>0.20,
+    'safe_pad'=>0.90, 'max_loss_usd'=>0.50, 'window_days'=>14,
+  ];
+}
+function pbuy_settings(mysqli $conn): array {
+  $out = pbuy_defaults();
+  $q = $conn->query('SELECT setting_key,setting_value FROM site_buy_settings');
+  if ($q) while ($r = $q->fetch_assoc()) {
+    $k = (string)($r['setting_key'] ?? '');
+    if (array_key_exists($k, $out)) $out[$k] = (string)($r['setting_value'] ?? $out[$k]);
+  }
+  return $out;
+}
+function pbuy_save_settings(mysqli $conn, array $post): int {
+  $saved = 0;
+  foreach (array_keys(pbuy_defaults()) as $k) {
+    if (!array_key_exists($k, $post)) continue;
     $v = trim((string)$post[$k]);
     if ($v === '') continue;
     if (!is_numeric($v)) throw new RuntimeException($k.' должно быть числом');
-    $payload[$k] = (float)$v;
+    $st = $conn->prepare('INSERT INTO site_buy_settings(setting_key,setting_value) VALUES(?,?) ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value)');
+    $st->bind_param('ss', $k, $v); $st->execute(); $st->close();
+    $saved++;
   }
-  $v = cg_http('/campaigns/validate','POST',$payload,$token);
-  if ($v['http'] !== 200 || empty($v['json']['success'])) throw new RuntimeException('Лимиты не прошли validate: '.substr($v['raw'],0,300));
-  $u = cg_http('/campaigns/'.$cid.'/update','PUT',$payload,$token);
-  if ($u['http'] !== 200 || empty($u['json']['success'])) throw new RuntimeException('Лимиты не сохранены: HTTP '.$u['http'].' '.substr($u['raw'],0,300));
-  $rb = cg_http('/campaigns/'.$cid,'GET',null,$token);
-  $after = (array)(($rb['json']['data'] ?? []));
-  $out = ['status'=>$after['status'] ?? null];
-  foreach ($keys as $k) $out[$k] = $after[$k] ?? null;
-  return $out;
+  return $saved;
 }
 
 function cg_apply(mysqli $conn, int $cid, string $from, string $to): array {
@@ -223,6 +230,7 @@ $fromSql = $conn->real_escape_string($fromDt->format('Y-m-d H:i:s'));
 $toSql   = $conn->real_escape_string($toDt->format('Y-m-d H:i:s'));
 
 $campaignId = cg_campaign_id($conn);
+$buySettings = pbuy_settings($conn);
 $panelMsg = null; $panelErr = null; $buyPanel = null; $limits = null;
 $token = cg_bearer($conn);
 if ($_SERVER['REQUEST_METHOD'] ?? 'GET' === 'POST') {
@@ -231,9 +239,10 @@ if ($_SERVER['REQUEST_METHOD'] ?? 'GET' === 'POST') {
     if ($act === 'campaign_status') {
       $res = cg_set_status($token, $campaignId, (string)req_param('campaign_action',''));
       $panelMsg = 'Статус РК обновлён, readback='.$res['status'].'.';
-    } elseif ($act === 'save_limits') {
-      $limits = cg_set_limits($token, $campaignId, $_POST);
-      $panelMsg = 'Глобальные лимиты сохранены. Статус readback='.$limits['status'].'.';
+    } elseif ($act === 'save_buy_settings') {
+      $saved = pbuy_save_settings($conn, $_POST);
+      $buySettings = pbuy_settings($conn);
+      $panelMsg = 'Параметры закупа сохранены: '.$saved.'.';
     }
   } catch (Throwable $e) {
     $panelErr = $e->getMessage();
@@ -445,16 +454,23 @@ $campaignForLimits = $buyPanel['campaign'] ?? [];
 
     <hr>
     <form method="post" class="row g-2 align-items-end">
-      <input type="hidden" name="action" value="save_limits">
-      <div class="col-12 small fw-semibold">Глобальные лимиты по РК</div>
-      <?php foreach (['dayMoneyLimit'=>'День $', 'commonMoneyLimit'=>'Общий $', 'totalLossLimit'=>'Убыток $', 'dayClickLimit'=>'Клики/день', 'dayConversionsLimit'=>'Конверсии/день'] as $k=>$label): ?>
+      <input type="hidden" name="action" value="save_buy_settings">
+      <div class="col-12 small fw-semibold">Глобальные лимиты по РК — параметры, которые реально использует алгоритм закупа</div>
+      <?php
+      $buyLabels = [
+        'kadam_campaign_id'=>'Kadam campaign', 'mybid_tag_id'=>'MyBid tag', 'freq'=>'Freq',
+        'bid_min'=>'Bid min', 'bid_max'=>'Bid max', 'bid_step'=>'Bid step',
+        'roi_target'=>'ROI target %', 'roi_stop'=>'ROI stop %', 'min_spend_off'=>'Мин. расход OFF $',
+        'safe_pad'=>'Safe pad', 'max_loss_usd'=>'Лимит убытка $', 'window_days'=>'Окно, дней',
+      ];
+      foreach ($buyLabels as $k=>$label): ?>
         <div class="col-6 col-md-2">
           <label class="form-label small mb-0"><?=h($label)?></label>
-          <input class="form-control form-control-sm" type="number" step="0.000001" name="<?=h($k)?>" value="<?=h((string)($campaignForLimits[$k] ?? ''))?>">
+          <input class="form-control form-control-sm" type="number" step="any" name="<?=h($k)?>" value="<?=h((string)($buySettings[$k] ?? ''))?>">
         </div>
       <?php endforeach; ?>
-      <div class="col-12 col-md-2"><button class="btn btn-sm btn-outline-primary w-100" type="submit">Сохранить лимиты</button></div>
-      <div class="col-12 small text-muted">Сохранение лимитов идёт через validate + PUT /campaigns/{id}/update и может отправить РК на перемодерацию.</div>
+      <div class="col-12 col-md-2"><button class="btn btn-sm btn-outline-primary w-100" type="submit">Сохранить параметры закупа</button></div>
+      <div class="col-12 small text-muted">Эти же значения используются движком закупа на странице «Настройки закупа». Сохранение не отправляет РК на модерацию.</div>
     </form>
   </div>
 </div>

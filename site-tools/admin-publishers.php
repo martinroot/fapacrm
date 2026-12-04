@@ -86,96 +86,89 @@ function table_exists(mysqli $conn, string $table): bool {
   return $ok;
 }
 
-/* ---------- Kadam REST (как в auto_geo_pub.php) ---------- */
-class RateLimiter {
-  private array $ts = [];
-  private int $cap;
-  public function __construct(int $capPerSec = 5){ $this->cap=$capPerSec; }
-  public function wait(): void {
-    $now = microtime(true);
-    $this->ts = array_filter($this->ts, fn($t)=>($now-$t)<1.0);
-    if (count($this->ts) >= $this->cap) {
-      $sleep = 1.0 - ($now - min($this->ts));
-      if ($sleep > 0) usleep((int)($sleep*1e6));
+/* ---------- Kadam v1 publisher blacklist ---------- */
+const PB_API = 'https://partners.kadam.net/api/v1';
+
+function pb_bearer(mysqli $conn): string {
+  $q = $conn->query('SELECT bearer FROM fapacrm.v_babe_kadam_bearer LIMIT 1');
+  $r = $q ? $q->fetch_assoc() : null;
+  return trim((string)($r['bearer'] ?? ''));
+}
+function pb_campaign_id(mysqli $conn): int {
+  $q = $conn->query("SELECT setting_value FROM site_buy_settings WHERE setting_key='kadam_campaign_id' LIMIT 1");
+  $r = $q ? $q->fetch_assoc() : null;
+  return (int)($r['setting_value'] ?? 948645);
+}
+function pb_http(string $path, string $method = 'GET', ?array $body = null, string $token = ''): array {
+  if ($token === '') $token = (string)($GLOBALS['pb_token'] ?? '');
+  $ch = curl_init(PB_API.$path);
+  $headers = ['Authorization: Bearer '.$token, 'Content-Type: application/json', 'Accept: application/json', 'User-Agent: curl/8.5.0'];
+  $opt = [CURLOPT_CUSTOMREQUEST=>$method, CURLOPT_RETURNTRANSFER=>true, CURLOPT_TIMEOUT=>60,
+          CURLOPT_CONNECTTIMEOUT=>10, CURLOPT_HTTPHEADER=>$headers, CURLOPT_ENCODING=>''];
+  if ($body !== null) $opt[CURLOPT_POSTFIELDS] = json_encode($body, JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES);
+  curl_setopt_array($ch, $opt);
+  $raw = curl_exec($ch); $http = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE); curl_close($ch);
+  return ['http'=>$http, 'raw'=>$raw===false?'':(string)$raw, 'json'=>json_decode((string)$raw,true)];
+}
+function pb_zones(array $ids): array {
+  $out = [];
+  foreach ($ids as $id) {
+    $id = trim((string)$id);
+    if ($id === '' || $id === '[empty]' || !preg_match('/^\d{6,32}$/', $id)) continue;
+    $out[$id] = $id;
+  }
+  return array_values($out);
+}
+function pb_block(string $token, int $campaignId, array $zones): array {
+  $calls = [];
+  foreach (array_chunk($zones, 500) as $chunk) {
+    $r = pb_http('/stats/sites/block','POST',['campaignIds'=>[$campaignId],'zones'=>$chunk], $token);
+    $calls[] = ['http'=>$r['http'], 'ok'=>!empty($r['json']['success']), 'raw'=>substr($r['raw'],0,300)];
+    if ($r['http'] < 200 || $r['http'] >= 300 || empty($r['json']['success'])) {
+      return ['ok'=>false, 'calls'=>$calls, 'error'=>substr($r['raw'],0,300)];
     }
-    $this->ts[] = microtime(true);
   }
+  return ['ok'=>true, 'calls'=>$calls, 'sent'=>count($zones)];
 }
-$limiter = new RateLimiter(5);
-
-function kadam_get(string $url, string $bearer, RateLimiter $rl, int $timeout=25): array {
-  $rl->wait();
-  $ch = curl_init($url);
-  curl_setopt_array($ch, [
-    CURLOPT_RETURNTRANSFER => true,
-    CURLOPT_HTTPHEADER     => ['Authorization: Bearer '.$bearer],
-    CURLOPT_TIMEOUT        => $timeout,
-  ]);
-  $raw  = curl_exec($ch);
-  $http = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
-  $err  = curl_error($ch);
-  curl_close($ch);
-  return ['http'=>$http,'error'=>$err?:null,'raw'=>$raw,'json'=>json_decode((string)$raw,true)];
-}
-
-function kadam_post_form(string $url, array $fields, string $bearer, RateLimiter $rl, int $timeout=30, int $retries=2): array {
-  $payload = http_build_query($fields, '', '&');
-  for ($i=0; $i<=$retries; $i++) {
-    $rl->wait();
-    $ch = curl_init($url);
-    curl_setopt_array($ch, [
-      CURLOPT_POST            => true,
-      CURLOPT_RETURNTRANSFER  => true,
-      CURLOPT_HTTPHEADER      => [
-        'Authorization: Bearer '.$bearer,
-        'Content-Type: application/x-www-form-urlencoded; charset=utf-8',
-      ],
-      CURLOPT_POSTFIELDS      => $payload,
-      CURLOPT_TIMEOUT         => $timeout,
-    ]);
-    $raw  = curl_exec($ch);
-    $http = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
-    $err  = curl_error($ch);
-    curl_close($ch);
-
-    if (in_array($http, [429,503], true) && $i < $retries) {
-      usleep((int)(pow(2,$i)*250000));
-      continue;
+function pb_unblock(string $token, int $campaignId, array $zones): array {
+  $calls = [];
+  foreach (array_chunk($zones, 500) as $chunk) {
+    $r = pb_http('/stats/sites/unblock','POST',['campaignIds'=>[$campaignId],'zones'=>$chunk], $token);
+    $calls[] = ['http'=>$r['http'], 'ok'=>!empty($r['json']['success']), 'raw'=>substr($r['raw'],0,300)];
+    if ($r['http'] < 200 || $r['http'] >= 300 || empty($r['json']['success'])) {
+      return ['ok'=>false, 'calls'=>$calls, 'error'=>substr($r['raw'],0,300)];
     }
-    return ['http'=>$http,'error'=>$err?:null,'raw'=>$raw,'json'=>json_decode((string)$raw,true)];
   }
-  return ['http'=>0,'error'=>'retry_exhausted','raw'=>null,'json'=>null];
+  return ['ok'=>true, 'calls'=>$calls, 'sent'=>count($zones)];
 }
-
-function kadam_sync_blacklist(int $app_id, int $client_id, int $campaign_id, string $bearer, array $black_list, RateLimiter $rl): array {
-  $black_list = array_values(array_unique(array_filter(array_map('strval', $black_list), fn($v)=>$v!=='' && $v!=='[empty]')));
-  $out = ['ping'=>null,'update'=>null,'sent'=>count($black_list)];
-
-  // ping
-  $out['ping'] = kadam_get('https://api.kadam.net/ads.account.get?app_id='.$app_id, $bearer, $rl);
-  if (($out['ping']['http'] ?? 0) !== 200 || (!empty($out['ping']['json']['error']) && $out['ping']['json']['error'] !== '')) {
-    $out['error'] = 'Kadam token invalid (ping failed)';
-    return $out;
-  }
-
-  // update (полная замена black_list)
-  $upd = [
-    'client_id'   => $client_id,
-    'campaign_id' => $campaign_id,
-    'black_list'  => $black_list,
-  ];
-
-  $out['update'] = kadam_post_form(
-    'https://api.kadam.net/ads.campaigns.update',
-    [
-      'app_id' => $app_id,
-      'data'   => json_encode($upd, JSON_UNESCAPED_UNICODE),
-    ],
-    $bearer,
-    $rl
-  );
-
-  return $out;
+function pb_readback(string $token, int $campaignId, string $from, string $to, array $zones): array {
+  $want = array_fill_keys($zones, true); $found = []; $page = 1;
+  do {
+    $body = ['page'=>$page, 'perPage'=>500, 'filters'=>[
+      'dateFrom'=>$from, 'dateTo'=>$to, 'timezone'=>3,
+      'campaignIds'=>[$campaignId], 'view'=>'blacklist']];
+    $r = pb_http('/stats/sites','POST',$body,$token);
+    if ($r['http'] !== 200 || empty($r['json']['success'])) break;
+    $rows = (array)($r['json']['data']['rows'] ?? []);
+    foreach ($rows as $row) {
+      if (!is_array($row)) continue;
+      $id = (string)($row['macrosId'] ?? '');
+      if (isset($want[$id]) && !empty($row['isInBlackList'])) $found[$id] = true;
+    }
+    $hasNext = !empty($r['json']['data']['isHasNextPage']);
+    $page++;
+  } while ($hasNext && $page < 50);
+  return ['confirmed'=>array_values($found), 'count'=>count($found), 'missing'=>array_values(array_diff($zones, array_keys($found)))];
+}
+function pb_apply_blacklist(mysqli $conn, int $campaignId, array $zones, string $from, string $to): array {
+  $token = pb_bearer($conn);
+  if ($token === '') return ['ok'=>false, 'error'=>'Нет Kadam bearer в CRM'];
+  $zones = pb_zones($zones);
+  if (!$zones) return ['ok'=>false, 'error'=>'Пустой список паблишеров'];
+  $block = pb_block($token, $campaignId, $zones);
+  if (empty($block['ok'])) return ['ok'=>false, 'block'=>$block, 'sent'=>count($zones)];
+  $rb = pb_readback($token, $campaignId, $from, $to, $zones);
+  return ['ok'=>$rb['count'] === count($zones), 'block'=>$block, 'readback'=>$rb, 'sent'=>count($zones)];
 }
 
 /* ---------- defaults / period ---------- */
@@ -358,20 +351,8 @@ $total = count($rows);
 $bad = 0;
 foreach ($rows as $rr) if ($rr['is_bad']) $bad++;
 
-/* ---------- Kadam config (берём из request или CFG['KADAM']) ---------- */
-$cfgK = is_array($CFG['KADAM'] ?? null) ? $CFG['KADAM'] : [];
-
-// у тебя в config.php campaignId (camelCase)
-$def_app_id      = (int)($cfgK['app_id'] ?? 0);
-$def_client_id   = (int)($cfgK['client_id'] ?? $def_app_id);
-$def_campaign_id = (int)($cfgK['campaignId'] ?? 0);
-$def_bearer      = (string)($cfgK['bearer'] ?? '');
-
-// allow override by request/form
-$kadam_app_id      = (int)req_param('kadam_app_id', $def_app_id);
-$kadam_client_id   = (int)req_param('kadam_client_id', $def_client_id);
-$kadam_campaign_id = (int)req_param('kadam_campaign_id', $def_campaign_id);
-$kadam_bearer      = (string)req_param('kadam_bearer', $def_bearer);
+/* ---------- Kadam v1 config ---------- */
+$kadam_campaign_id = (int)req_param('kadam_campaign_id', pb_campaign_id($conn));
 
 $action = (string)req_param('action', '');
 if ($isCron && $action === '') $action = 'send_kadam';
@@ -380,42 +361,36 @@ $kadamResult = null;
 $blackIds = [];
 
 /* ---------- action ---------- */
-if ($action === 'build_bl' || $action === 'send_kadam') {
+if ($action === 'build_bl' || $action === 'send_kadam' || $action === 'unblock_kadam') {
   $selected = req_param('pub', null);
-
   if (is_array($selected) && $selected) {
-    $blackIds = array_values(array_unique(array_filter(array_map('strval', $selected), fn($v)=>$v!=='' && $v!=='[empty]')));
+    $blackIds = pb_zones($selected);
+  } elseif ($action === 'unblock_kadam') {
+    $blackIds = [];
   } else {
-    foreach ($rows as $rr) {
-      if ($rr['is_bad']) $blackIds[] = (string)$rr['publisher'];
-    }
-    $blackIds = array_values(array_unique(array_filter($blackIds, fn($v)=>$v!=='' && $v!=='[empty]')));
+    foreach ($rows as $rr) if ($rr['is_bad']) $blackIds[] = (string)$rr['publisher'];
+    $blackIds = pb_zones($blackIds);
   }
 
   if ($action === 'send_kadam') {
-    if ($kadam_app_id <= 0 || $kadam_campaign_id <= 0 || $kadam_bearer === '') {
-      $kadamResult = [
-        'error' => 'Kadam not configured: need kadam_app_id, kadam_campaign_id, kadam_bearer (request or CFG[KADAM])',
-        'kadam_app_id'=>$kadam_app_id,
-        'kadam_client_id'=>$kadam_client_id,
-        'kadam_campaign_id'=>$kadam_campaign_id,
-        'has_bearer'=>($kadam_bearer !== ''),
-        'sent_ids'=>count($blackIds),
-      ];
+    if ($kadam_campaign_id <= 0) {
+      $kadamResult = ['ok'=>false, 'error'=>'Kadam campaign_id не задан', 'sent_ids'=>count($blackIds)];
     } else {
-      $kadamResult = kadam_sync_blacklist($kadam_app_id, $kadam_client_id, $kadam_campaign_id, $kadam_bearer, $blackIds, $limiter);
+      $kadamResult = pb_apply_blacklist($conn, $kadam_campaign_id, $blackIds, $from, $to);
     }
+  } elseif ($action === 'unblock_kadam') {
+    $token = pb_bearer($conn);
+    $kadamResult = ($token === '' || !$blackIds)
+      ? ['ok'=>false, 'error'=>'Нет bearer или не выбраны паблишеры']
+      : pb_unblock($token, $kadam_campaign_id, $blackIds);
   }
 }
 
 /* ---------- CRON OUTPUT (JSON) ---------- */
 if ($isCron) {
-  $okUpdate = false;
-  $pingHttp = $kadamResult['ping']['http'] ?? null;
-  $updHttp  = $kadamResult['update']['http'] ?? null;
-
-  // многие Kadam апи отвечают 200; если у тебя 201/204 — добавь сюда
-  if ($action === 'send_kadam' && (int)$updHttp === 200 && empty($kadamResult['error'])) $okUpdate = true;
+  $okUpdate = !empty($kadamResult['ok']) && ($kadamResult['readback']['count'] ?? 0) === ($kadamResult['sent'] ?? 0);
+  $pingHttp = null;
+  $updHttp = $kadamResult['block']['calls'][0]['http'] ?? null;
 
   $out = [
     'ok' => $okUpdate && !$sumErr && !$listErr,
@@ -571,36 +546,23 @@ if ($isCron) {
     <input type="hidden" name="only_bad" value="<?=h($onlyBad ? '1' : '')?>">
 
     <div class="row g-2 align-items-end">
-      <div class="col-12 col-md-2">
-        <label class="form-label">Kadam app_id</label>
-        <input type="number" name="kadam_app_id" value="<?=h((string)$kadam_app_id)?>" class="form-control">
-      </div>
-      <div class="col-12 col-md-2">
-        <label class="form-label">Kadam client_id</label>
-        <input type="number" name="kadam_client_id" value="<?=h((string)$kadam_client_id)?>" class="form-control">
-      </div>
-      <div class="col-12 col-md-2">
+      <div class="col-12 col-md-3">
         <label class="form-label">Kadam campaign_id</label>
         <input type="number" name="kadam_campaign_id" value="<?=h((string)$kadam_campaign_id)?>" class="form-control">
       </div>
-      <div class="col-12 col-md-6">
-        <label class="form-label">Bearer</label>
-        <input type="text" name="kadam_bearer" value="<?=h($kadam_bearer)?>" class="form-control" placeholder="Bearer token">
-      </div>
-
       <div class="col-6 col-md-2 mt-2">
         <button name="action" value="build_bl" class="btn btn-outline-secondary w-100">Сформировать BL</button>
       </div>
       <div class="col-6 col-md-3 mt-2">
-        <button name="action" value="send_kadam" class="btn btn-danger w-100">Отправить в Kadam</button>
+        <button name="action" value="send_kadam" class="btn btn-danger w-100" onclick="return confirm('Заблокировать выбранные паблишеры в Kadam?');">Заblockить в Kadam</button>
       </div>
-
-      <div class="col-12 col-md-7 mt-2 text-muted small">
-        Отправка = <code>ads.account.get</code> (ping) → <code>ads.campaigns.update</code> с <code>black_list</code> (полная замена).
-        Если чекбоксы не выбраны — отправим всех кандидатов по правилу.
+      <div class="col-6 col-md-3 mt-2">
+        <button name="action" value="unblock_kadam" class="btn btn-outline-warning w-100" onclick="return confirm('Снять block с выбранных паблишеров?');">Разблокировать</button>
+      </div>
+      <div class="col-12 mt-2 text-muted small">
+        Используется Kadam v1: <code>POST /stats/sites/block</code> с <code>zones</code> и readback через <code>POST /stats/sites</code> (<code>view=blacklist</code>, <code>isInBlackList=true</code>). Токен берётся из защищённого CRM-представления.
       </div>
     </div>
-
     <hr>
 
     <div class="table-responsive">
