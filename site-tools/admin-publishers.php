@@ -378,6 +378,7 @@ $blackIds = [];
 if ($action === 'publisher_wl_apply' && !kadam_api_write_locked()) {
   $selected = req_param('pub', null);
   $blackIds = is_array($selected) ? pb_zones($selected) : [];
+  if (!$blackIds) { foreach ($rows as $rr) if (!empty($rr['is_candidate'])) $blackIds[] = (string)$rr['publisher']; $blackIds = pb_zones($blackIds); }
   $op = (string)req_param('wl_op', 'add') === 'remove' ? 'remove' : 'add';
   $token = pb_bearer($conn);
   if ($kadam_campaign_id <= 0 || $token === '' || !$blackIds) {
@@ -658,7 +659,7 @@ if ($isCron) {
               ?>
               <tr class="<?=$rowClass?>">
                 <td>
-                  <input class="form-check-input pubchk" type="checkbox" name="pub[]" value="<?=h($r['publisher'])?>">
+                  <input class="form-check-input pubchk" type="checkbox" name="pub[]" value="<?=h($r['publisher'])?>" <?=!empty($r['is_candidate']) ? 'checked' : ''?>>
                 </td>
                 <td class="fw-semibold"><?=h($r['publisher'])?></td>
                 <td class="text-end"><?=number_format($r['clicks'])?></td>
