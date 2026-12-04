@@ -161,6 +161,26 @@ function pb_readback(string $token, int $campaignId, string $from, string $to, a
   } while ($hasNext && $page < 50);
   return ['confirmed'=>array_values($found), 'count'=>count($found), 'missing'=>array_values(array_diff($zones, array_keys($found)))];
 }
+function pb_blacklist_ids(string $token, int $campaignId, string $from, string $to): array
+{
+  $ids = []; $page = 1;
+  do {
+    $body = ['page'=>$page, 'perPage'=>500, 'filters'=>[
+      'dateFrom'=>$from, 'dateTo'=>$to, 'timezone'=>3,
+      'campaignIds'=>[$campaignId], 'view'=>'blacklist']];
+    $r = pb_http('/stats/sites','POST',$body,$token);
+    if ($r['http'] !== 200 || empty($r['json']['success'])) break;
+    foreach ((array)($r['json']['data']['rows'] ?? []) as $row) {
+      if (!is_array($row)) continue;
+      if (empty($row['isInBlackList'])) continue;
+      $id = (string)($row['macrosId'] ?? '');
+      if ($id !== '') $ids[$id] = true;
+    }
+    $hasNext = !empty($r['json']['data']['isHasNextPage']);
+    $page++;
+  } while ($hasNext && $page < 50);
+  return array_keys($ids);
+}
 function pb_apply_blacklist(mysqli $conn, int $campaignId, array $zones, string $from, string $to): array {
   $token = pb_bearer($conn);
   if ($token === '') return ['ok'=>false, 'error'=>'Нет Kadam bearer в CRM'];
@@ -408,6 +428,26 @@ $publishersLog = [];
 $qLog = $conn->query("SELECT created_at,action,countries,ok,detail FROM site_buy_log WHERE action='publisher_list_update' ORDER BY id DESC LIMIT 50");
 if ($qLog) { while ($rLog = $qLog->fetch_assoc()) $publishersLog[] = $rLog; $qLog->free(); }
 
+/* ---------- actual Kadam blacklist state + last request/response ---------- */
+$lastRequest = null;
+$lastResponse = $kadamResult;
+if (in_array($action, ['build_bl','send_kadam','unblock_kadam'], true)) {
+  $lastRequest = [
+    'action' => $action,
+    'mode' => $mode,
+    'campaignIds' => [$kadam_campaign_id],
+    'zones' => $blackIds,
+    'window' => ['from' => $from, 'to' => $to, 'timezone' => 3],
+  ];
+}
+$blacklistIds = [];
+$token = pb_bearer($conn);
+if ($token !== '' && $kadam_campaign_id > 0) {
+  $blacklistIds = array_fill_keys(pb_blacklist_ids($token, $kadam_campaign_id, $from, $to), true);
+}
+foreach ($rows as &$rr) $rr['in_kadam_bl'] = isset($blacklistIds[(string)$rr['publisher']]);
+unset($rr);
+
 /* ---------- CRON OUTPUT (JSON) ---------- */
 if ($isCron) {
   $okUpdate = !empty($kadamResult['ok']) && ($kadamResult['readback']['count'] ?? 0) === ($kadamResult['sent'] ?? 0);
@@ -620,11 +660,12 @@ if ($isCron) {
             <th class="text-end">ROI%</th>
             <th class="text-end">CPA(L2)</th>
             <th class="text-center"><?=h($labels['badge'])?></th>
+            <th class="text-center">Kadam BL</th>
           </tr>
         </thead>
         <tbody>
           <?php if (!$rows): ?>
-            <tr><td colspan="15" class="text-center text-muted">Нет данных.</td></tr>
+            <tr><td colspan="16" class="text-center text-muted">Нет данных.</td></tr>
           <?php else: ?>
             <?php foreach ($rows as $r): ?>
               <?php
@@ -655,6 +696,13 @@ if ($isCron) {
                     <span class="badge <?=($mode === 'WL' ? 'bg-success' : 'bg-danger')?>"><?=h($labels['badge'])?></span>
                   <?php else: ?>
                     <span class="badge bg-secondary">—</span>
+                  <?php endif; ?>
+                </td>
+                <td class="text-center">
+                  <?php if (!empty($r['in_kadam_bl'])): ?>
+                    <span class="badge bg-dark">BL</span>
+                  <?php else: ?>
+                    <span class="badge bg-light text-dark">—</span>
                   <?php endif; ?>
                 </td>
               </tr>
@@ -715,6 +763,20 @@ if ($isCron) {
     </table>
   </div>
 </div>
+
+<?php if ($lastRequest !== null || $lastResponse !== null): ?>
+<div class="card mt-3">
+  <div class="card-header">Последний запрос Kadam — ответ</div>
+  <div class="card-body">
+    <?php if ($lastRequest !== null): ?>
+      <h6 class="small">Запрос</h6>
+      <pre class="mb-3" style="max-height:220px;overflow:auto;background:#111;color:#eee;padding:12px;border-radius:6px;"><?=h(json_encode($lastRequest, JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES|JSON_PRETTY_PRINT))?></pre>
+    <?php endif; ?>
+    <h6 class="small">Ответ</h6>
+    <pre class="mb-0" style="max-height:360px;overflow:auto;background:#111;color:#eee;padding:12px;border-radius:6px;"><?=h(json_encode($lastResponse, JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES|JSON_PRETTY_PRINT))?></pre>
+  </div>
+</div>
+<?php endif; ?>
 
 <div class="card mt-3">
   <div class="card-header">Справочник</div>
