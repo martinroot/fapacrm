@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/../config.php';
+require_once __DIR__ . '/../site-tools/publisher-mode.php';
 global $DB_NAME, $CFG;
 
 $conn = db_connect($DB_NAME);
@@ -235,6 +236,14 @@ $maxCrFrac   = $maxCrPctBL / 100.0;
 
 $onlyBad = ((string)req_param('only_bad', '') === '1');
 
+/* ---------- BL / WL mode ---------- */
+$mode = pp_mode($conn);
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && (string)req_param('action', '') === 'set_publisher_mode') {
+  $mode = pp_save_mode($conn, (string)req_param('publisher_mode', 'BL'));
+  pm_log($conn, $mode, 0, true, 'mode switched');
+}
+$labels = pp_labels($mode);
+
 /* revenue lead2 only: click.revenue first, else rates fallback */
 $revExpr   = "SUM(CASE WHEN c.lead2>0 THEN COALESCE(c.revenue, r.rate_val, 0) ELSE 0 END)";
 $lead2Expr = "SUM(c.lead2 > 0)";
@@ -320,9 +329,12 @@ if ($res) {
     $jsPct      = ($uniqClicks > 0) ? ($jsClicks / $uniqClicks * 100.0) : 0.0;
     $jsDepth    = ($jsClicks > 0) ? ($pageViews / $jsClicks) : 0.0;
 
-    $isBad = ($clicks >= $minClicksBL && $cr2 < $maxCrFrac && $pub !== '' && $pub !== '[empty]');
+    $isCandidate = pp_is_candidate(
+      ['publisher'=>$pub, 'clicks'=>$clicks, 'cr2'=>$cr2],
+      $mode, $minClicksBL, $maxCrPctBL
+    );
 
-    if ($onlyBad && !$isBad) continue;
+    if ($onlyBad && !$isCandidate) continue;
 
     $rows[] = [
       'publisher'=>$pub,
@@ -339,7 +351,8 @@ if ($res) {
       'page_views'=>$pageViews,
       'js_pct'=>$jsPct,
       'js_depth'=>$jsDepth,
-      'is_bad'=>$isBad,
+      'is_bad'=>$isCandidate,
+      'is_candidate'=>$isCandidate,
     ];
   }
   $res->free();
@@ -368,7 +381,7 @@ if ($action === 'build_bl' || $action === 'send_kadam' || $action === 'unblock_k
   } elseif ($action === 'unblock_kadam') {
     $blackIds = [];
   } else {
-    foreach ($rows as $rr) if ($rr['is_bad']) $blackIds[] = (string)$rr['publisher'];
+    foreach ($rows as $rr) if (!empty($rr['is_candidate'])) $blackIds[] = (string)$rr['publisher'];
     $blackIds = pb_zones($blackIds);
   }
 
@@ -384,7 +397,16 @@ if ($action === 'build_bl' || $action === 'send_kadam' || $action === 'unblock_k
       ? ['ok'=>false, 'error'=>'Нет bearer или не выбраны паблишеры']
       : pb_unblock($token, $kadam_campaign_id, $blackIds);
   }
+  if ($action !== 'build_bl') {
+    pm_log($conn, $mode, count($blackIds), !empty($kadamResult['ok']),
+      'action=' . $action, $from, $to);
+  }
 }
+
+/* ---------- WL/BL update log: last 50 ---------- */
+$publishersLog = [];
+$qLog = $conn->query("SELECT created_at,action,countries,ok,detail FROM site_buy_log WHERE action='publisher_list_update' ORDER BY id DESC LIMIT 50");
+if ($qLog) { while ($rLog = $qLog->fetch_assoc()) $publishersLog[] = $rLog; $qLog->free(); }
 
 /* ---------- CRON OUTPUT (JSON) ---------- */
 if ($isCron) {
@@ -441,10 +463,25 @@ if ($isCron) {
 }
 ?>
 
-<h2 class="mb-4">Publishers — lead2 BL (clicks ≥ <?=h((string)$minClicksBL)?> &amp; CR2 &lt; <?=h((string)$maxCrPctBL)?>%) → Kadam black_list</h2>
+<h2 class="mb-4">Publishers — режим <?=h($mode === 'WL' ? 'WhiteList' : 'BlackList')?>: clicks ≥ <?=h((string)$minClicksBL)?> &amp; CR2 <?=h($labels['cr_op'])?> <?=h((string)$maxCrPctBL)?>%</h2>
 
 <?php if ($sumErr): ?><div class="alert alert-danger">SUMMARY SQL ERROR: <?=h($sumErr)?></div><?php endif; ?>
 <?php if ($listErr): ?><div class="alert alert-danger">LIST SQL ERROR: <?=h($listErr)?></div><?php endif; ?>
+
+<form method="post" action="menu.php?page=publishers" class="card mb-3">
+  <div class="card-body d-flex flex-wrap align-items-end gap-2">
+    <input type="hidden" name="action" value="set_publisher_mode">
+    <div>
+      <label class="form-label small mb-0">Режим списка</label>
+      <select class="form-select form-select-sm" name="publisher_mode">
+        <option value="BL" <?=($mode === 'BL' ? 'selected' : '')?>>BlackList — отсекать плохие</option>
+        <option value="WL" <?=($mode === 'WL' ? 'selected' : '')?>>WhiteList — допускать хорошие</option>
+      </select>
+    </div>
+    <button class="btn btn-sm btn-outline-primary" type="submit">Сменить режим</button>
+    <span class="small text-muted">Сейчас: <b><?=h($mode)?></b>. Правило и подписи в таблице меняются вместе с режимом.</span>
+  </div>
+</form>
 
 <div class="card mb-3">
   <div class="card-body">
@@ -466,13 +503,13 @@ if ($isCron) {
       </div>
 
       <div class="col-6 col-md-2">
-        <label class="form-label">CR2 &lt; %</label>
+        <label class="form-label">CR2 <?=h($labels['cr_op'])?> %</label>
         <input type="number" step="0.1" name="max_cr_pct_bl" value="<?=h((string)$maxCrPctBL)?>" class="form-control">
       </div>
 
       <div class="col-12 col-md-2 form-check mt-4 ms-2">
         <input class="form-check-input" type="checkbox" id="only_bad" name="only_bad" value="1" <?=$onlyBad?'checked':''?>>
-        <label class="form-check-label" for="only_bad">Только кандидаты BL</label>
+        <label class="form-check-label" for="only_bad">Только кандидаты <?=h($labels['candidate'])?></label>
       </div>
 
       <div class="col-12 col-md-2 mt-4">
@@ -527,7 +564,7 @@ if ($isCron) {
       <div class="col-12 col-md-4">
         <div class="alert alert-secondary mb-0">
           Всего пабов: <b><?=$total?></b><br>
-          Кандидатов BL: <b><?=$bad?></b>
+          Кандидатов <?=h($labels['candidate'])?>: <b><?=$bad?></b>
         </div>
       </div>
     </div>
@@ -547,14 +584,14 @@ if ($isCron) {
         <label class="form-label">Kadam campaign_id</label>
         <input type="number" name="kadam_campaign_id" value="<?=h((string)$kadam_campaign_id)?>" class="form-control">
       </div>
-      <div class="col-6 col-md-2 mt-2">
-        <button name="action" value="build_bl" class="btn btn-outline-secondary w-100">Сформировать BL</button>
+      <div class="col-6 col-md-3 mt-2">
+        <button name="action" value="build_bl" class="btn btn-outline-secondary w-100">Сформировать <?=h($labels['candidate'])?></button>
       </div>
       <div class="col-6 col-md-3 mt-2">
-        <button name="action" value="send_kadam" class="btn btn-danger w-100" onclick="return confirm('Заблокировать выбранные паблишеры в Kadam?');">Заblockить в Kadam</button>
+        <button name="action" value="send_kadam" class="btn btn-danger w-100" onclick="return confirm('Применить выбранных паблишеров в Kadam?');"><?=h($labels['action'])?></button>
       </div>
       <div class="col-6 col-md-3 mt-2">
-        <button name="action" value="unblock_kadam" class="btn btn-outline-warning w-100" onclick="return confirm('Снять block с выбранных паблишеров?');">Разблокировать</button>
+        <button name="action" value="unblock_kadam" class="btn btn-outline-warning w-100" onclick="return confirm('Отменить выбранное действие?');"><?=h($labels['undo'])?></button>
       </div>
       <div class="col-12 mt-2 text-muted small">
         Используется Kadam v1: <code>POST /stats/sites/block</code> с <code>zones</code> и readback через <code>POST /stats/sites</code> (<code>view=blacklist</code>, <code>isInBlackList=true</code>). Токен берётся из защищённого CRM-представления.
@@ -582,7 +619,7 @@ if ($isCron) {
             <th class="text-end">Profit</th>
             <th class="text-end">ROI%</th>
             <th class="text-end">CPA(L2)</th>
-            <th class="text-center">BL</th>
+            <th class="text-center"><?=h($labels['badge'])?></th>
           </tr>
         </thead>
         <tbody>
@@ -592,7 +629,7 @@ if ($isCron) {
             <?php foreach ($rows as $r): ?>
               <?php
                 $rowClass = '';
-                if ($r['is_bad']) $rowClass = 'table-danger';
+                if (!empty($r['is_candidate'])) $rowClass = ($mode === 'WL' ? 'table-success' : 'table-danger');
                 elseif ($r['roi'] > 0) $rowClass = 'table-success';
                 $cr2pct = $r['cr2'] * 100.0;
               ?>
@@ -614,10 +651,10 @@ if ($isCron) {
                 <td class="text-end"><?=number_format($r['roi'], 2)?>%</td>
                 <td class="text-end"><?=number_format($r['cpa2'], 4)?></td>
                 <td class="text-center">
-                  <?php if ($r['is_bad']): ?>
-                    <span class="badge bg-danger">BL</span>
+                  <?php if (!empty($r['is_candidate'])): ?>
+                    <span class="badge <?=($mode === 'WL' ? 'bg-success' : 'bg-danger')?>"><?=h($labels['badge'])?></span>
                   <?php else: ?>
-                    <span class="badge bg-secondary">ok</span>
+                    <span class="badge bg-secondary">—</span>
                   <?php endif; ?>
                 </td>
               </tr>
@@ -628,7 +665,7 @@ if ($isCron) {
     </div>
 
     <div class="text-muted small mt-2">
-      Правило BL: <b>clicks ≥ <?=h((string)$minClicksBL)?></b> и <b>CR2 &lt; <?=h((string)$maxCrPctBL)?>%</b>.
+      Правило <?=h($labels['candidate'])?>: <b>clicks ≥ <?=h((string)$minClicksBL)?></b> и <b>CR2 <?=h($labels['cr_op'])?> <?=h((string)$maxCrPctBL)?>%</b>.
     </div>
   </div>
 </form>
@@ -653,6 +690,31 @@ if ($isCron) {
     </div>
   </div>
 <?php endif; ?>
+
+<div class="card mt-3">
+  <div class="card-header">Лог обновлений WL / BL (последние 50)</div>
+  <div class="table-responsive">
+    <table class="table table-sm table-striped mb-0">
+      <thead><tr><th>Время</th><th>Действие</th><th>Количество</th><th>Статус</th><th>Строка лога</th></tr></thead>
+      <tbody>
+      <?php if (!$publishersLog): ?><tr><td colspan="5" class="text-center text-muted">Обновлений пока нет.</td></tr><?php endif; ?>
+      <?php foreach ($publishersLog as $l): ?>
+        <?php
+          $d = json_decode((string)($l['detail'] ?? ''), true);
+          $line = is_array($d) ? (string)($d['summary'] ?? json_encode($d, JSON_UNESCAPED_UNICODE)) : (string)($l['detail'] ?? '');
+        ?>
+        <tr>
+          <td><?=h((string)$l['created_at'])?></td>
+          <td><?=h((string)$l['action'])?></td>
+          <td class="text-end"><?=(int)$l['countries']?></td>
+          <td><?=((int)$l['ok'] === 1 ? '✅' : '❌')?></td>
+          <td class="small"><code><?=h($line)?></code></td>
+        </tr>
+      <?php endforeach; ?>
+      </tbody>
+    </table>
+  </div>
+</div>
 
 <div class="card mt-3">
   <div class="card-header">Справочник</div>
