@@ -1,0 +1,3 @@
+# install to /etc/cron.d/babe-geo-stop
+# babeporntube.ru: stop geo when today clicks > 50 and profit < 0
+* * * * * www-data /usr/bin/flock -n /var/lock/babe-geo-stop.lock /usr/bin/php /var/www/babeporntube.ru/cmd/site-tools/geo-stop-watch.php --apply >> /var/log/babe-geo-stop.log 2>&1
