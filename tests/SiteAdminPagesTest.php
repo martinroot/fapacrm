@@ -10,8 +10,7 @@ st_assert(str_contains($clear, 'CLEAR'), 'clicks clear requires typed confirmati
 
 $kadam = file_get_contents(__DIR__ . '/../site-tools/admin-kadam-campaigns.php');
 st_assert(is_string($kadam), 'kadam campaigns page exists');
-st_assert(str_contains($kadam, '/campaigns/pause'), 'kadam page supports stop');
-st_assert(str_contains($kadam, '/campaigns/activate'), 'kadam page supports start');
+st_assert(str_contains($kadam, 'Kadam writes disabled'), 'kadam page has no API writes');
 st_assert(str_contains($kadam, 'state'), 'kadam page reads campaign state');
 st_assert(str_contains($kadam, 'v_babe_kadam_bearer'), 'kadam page uses the protected bearer view');
 st_assert(str_contains($kadam, "const KC_DOMAIN = 'babeporntube.ru'"), 'kadam page targets only the site domain');
