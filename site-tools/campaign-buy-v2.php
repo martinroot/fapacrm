@@ -96,9 +96,9 @@ function b2_save_geo_overrides(mysqli $db, array $post): int
       $v = trim((string)$limits[$ccRaw]);
       if ($v === '') $limit = null;
       else {
-        if (!is_numeric($v)) throw new RuntimeException('Лимит для ' . $cc . ' должен быть числом');
-        $limit = (float)$v;
-        if ($limit < 0) throw new RuntimeException('Лимит для ' . $cc . ' отрицательный');
+        if (!is_numeric($v)) throw new RuntimeException('Лимит кликов для ' . $cc . ' должен быть числом');
+        $limit = floor((float)$v);
+        if ($limit < 0) throw new RuntimeException('Лимит кликов для ' . $cc . ' отрицательный');
       }
     }
 
@@ -250,10 +250,11 @@ function b2_algo(array $ctx, array $s, array $overrides = []): array
     $bid = floor($bid / $bidStep + 1e-12) * $bidStep;
     $bid = (float)number_format($bid, 6, '.', '');
     $ov = $overrides[$cc] ?? [];
-    $limit = isset($ov['spend_limit']) ? (float)$ov['spend_limit'] : null;
+    // site_buy_geo_overrides.spend_limit is reused as a click_limit for today.
+    $clickLimit = isset($ov['spend_limit']) ? (float)$ov['spend_limit'] : null;
     if (isset($ov['bid']) && $ov['bid'] !== null) $bid = (float)number_format((float)$ov['bid'], 6, '.', '');
     $status = 'LIMIT';
-    if ($limit !== null && $limit > 0 && $spend >= $limit) $status = 'OFF';
+    if ($clickLimit !== null && $clickLimit > 0 && $clicks >= $clickLimit) $status = 'OFF';
     if ($roi !== null && $spend >= $minSpend && ($roi <= $roiStop || ($spend - $rev) >= $maxLoss)) $status = 'OFF';
     if ($status !== 'OFF' && $bid >= $bidMin && $eCPM14 > 0 && $spend > 0 && $clicks > 0) $status = 'ON';
     if ($force && $status !== 'OFF' && $eCPM14 > 0) $status = 'ON';
@@ -262,7 +263,7 @@ function b2_algo(array $ctx, array $s, array $overrides = []): array
     elseif ($status === 'ON') $status = 'LIMIT';
     $rows[] = ['cc' => $cc, 'clicks' => $clicks, 'spend' => $spend, 'rev' => $rev, 'impr' => $impr,
       'roi' => $roi, 'rev14' => $rev14, 'impr14' => $impr14, 'ecpm14' => $eCPM14,
-      'epu' => $epu, 'bid' => $bid, 'limit' => $limit, 'status' => $status];
+      'epu' => $epu, 'bid' => $bid, 'limit' => $clickLimit, 'status' => $status];
   }
   usort($rows, fn($a, $b) => $b['spend'] <=> $a['spend']);
   return ['rows' => $rows, 'countryTarget' => $ct, 'freq' => $freq];
@@ -320,9 +321,9 @@ function b2_save_country(mysqli $db, array $post): array
   $limitRaw = trim((string)($post['geo_limit'] ?? ''));
   if ($limitRaw === '') $limit = null;
   else {
-    if (!is_numeric($limitRaw)) throw new RuntimeException('Лимит должен быть числом');
-    $limit = (float)$limitRaw;
-    if ($limit < 0) throw new RuntimeException('Лимит отрицательный');
+    if (!is_numeric($limitRaw)) throw new RuntimeException('Лимит кликов должен быть числом');
+    $limit = floor((float)$limitRaw);
+    if ($limit < 0) throw new RuntimeException('Лимит кликов отрицательный');
   }
   $st = $db->prepare('INSERT INTO site_buy_geo_overrides(cc,bid,spend_limit) VALUES(?,?,?) ON DUPLICATE KEY UPDATE bid=VALUES(bid),spend_limit=VALUES(spend_limit),updated_at=NOW()');
   $st->bind_param('sdd', $cc, $bid, $limit); $st->execute(); $st->close();
@@ -353,14 +354,14 @@ try {
   $overrides = b2_geo_overrides($db);
   $allRids = b2_country_targets($db, $campaignId);
 
-  if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && ($_POST['action'] ?? '') === 'save_country' && !kadam_api_write_locked()) {
+  if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && ($_POST['action'] ?? '') === 'save_country') {
     $saved = b2_save_country($db, $_POST);
     $overrides = b2_geo_overrides($db);
     $msg = 'Страна ' . $saved['cc'] . ' → ' . $saved['state'] . ' сохранена.';
     b2_log($db, 'country_save', [], ['summary' => sprintf('cc=%s state=%s', $saved['cc'], $saved['state'])], true, null, $from, $to);
   }
 
-  if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && ($_POST['action'] ?? '') === 'save_geo_overrides' && !kadam_api_write_locked()) {
+  if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && ($_POST['action'] ?? '') === 'save_geo_overrides') {
     $saved = b2_save_geo_overrides($db, $_POST);
     $overrides = b2_geo_overrides($db);
     $msg = 'Лимиты и Bid по гео сохранены: ' . $saved . '.';
@@ -547,11 +548,11 @@ try {
 <form method="post" class="mb-2" onsubmit="return confirm('Сохранить лимиты и Bid по гео?');">
   <input type="hidden" name="action" value="save_geo_overrides">
   <button class="btn btn-sm btn-outline-primary" type="submit">Сохранить лимит / Bid по гео</button>
-  <span class="small text-muted ms-2">Лимит — дневной расход на гео в USD; пусто = без лимита. Bid здесь переопределяет расчётное значение для следующего запуска.</span>
+  <span class="small text-muted ms-2">Лимит — клики за сегодня по гео; пусто = без лимита. Bid здесь переопределяет ставку для отображения статуса. Kadam API не вызывается.</span>
 </form>
 <div class="table-responsive mb-4">
   <table class="table table-sm table-striped">
-    <thead><tr><th>CC</th><th class="text-end">Клики</th><th class="text-end">Расход Kadam</th><th class="text-end">Доход MyBid</th><th class="text-end">ROI</th><th class="text-end">Impr14</th><th class="text-end">Rev14</th><th class="text-end">eCPM14</th><th class="text-end">Лимит $</th><th class="text-end">Bid</th><th>Статус</th></tr></thead>
+    <thead><tr><th>CC</th><th class="text-end">Клики сегодня</th><th class="text-end">Расход Kadam</th><th class="text-end">Доход MyBid</th><th class="text-end">ROI</th><th class="text-end">Impr14</th><th class="text-end">Rev14</th><th class="text-end">eCPM14</th><th class="text-end">Лимит кликов</th><th class="text-end">Bid</th><th class="text-center">Статус сегодня</th></tr></thead>
     <tbody>
     <?php foreach ($rows as $r): ?>
       <?php $ccKey = (string)$r['cc']; ?>
@@ -565,14 +566,17 @@ try {
         <td class="text-end"><?=number_format((float)$r['rev14'], 6)?></td>
         <td class="text-end"><?=number_format((float)$r['ecpm14'], 4)?></td>
         <td class="text-end" style="width:92px;">
-          <input class="form-control form-control-sm text-end" type="number" step="0.01" min="0" placeholder="∞"
-                 name="geo_limit[<?=h($ccKey)?>]" value="<?=($r['limit'] === null ? '' : number_format((float)$r['limit'], 2, '.', ''))?>">
+          <input class="form-control form-control-sm text-end" type="number" step="1" min="0" placeholder="∞"
+                 name="geo_limit[<?=h($ccKey)?>]" value="<?=($r['limit'] === null ? '' : number_format((float)$r['limit'], 0, '.', ''))?>">
         </td>
         <td class="text-end" style="width:110px;">
           <input class="form-control form-control-sm text-end" type="number" step="0.000001" min="0.000001" max="1"
                  name="geo_bid[<?=h($ccKey)?>]" value="<?=number_format((float)$r['bid'], 6, '.', '')?>">
         </td>
-        <td><?=h((string)$r['status'])?></td>
+        <td class="text-center">
+          <?php $st = (string)$r['status']; ?>
+          <span class="badge <?=($st === 'ON' ? 'bg-success' : ($st === 'OFF' ? 'bg-danger' : 'bg-secondary'))?>"><?=h($st)?></span>
+        </td>
       </tr>
     <?php endforeach; ?>
     </tbody>
