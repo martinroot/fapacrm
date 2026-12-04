@@ -698,7 +698,9 @@ if ($isCron) {
 <div class="card mt-3">
   <div class="card-header">Справочник</div>
   <div class="card-body small">
-    <div><b>lead2</b> — это вторая оффлайн-конверсия/лид из колонки <code>clicks.lead2</code>. В таблице он считается как <code>SUM(c.lead2 &gt; 0)</code>, доход по нему берётся как <code>clicks.revenue</code>, а если его нет — из рейта по стране (<code>rates.rate2</code> или <code>rates.rate</code>).</div>
+    <div><b>lead2</b> — это не продажа и не регистрация, а сайтовая конверсия «второе действие». Триггер: посетитель, пришедший с рекламы, кликает по внутренним ссылкам — категории, карточки видео, навигация. JS вызывает <code>/update_click_lead2.php</code> и передаёт внутренний <code>cid</code> (= <code>clicks.id</code>), а также <code>video_id</code>/<code>category_id</code>; отправка ограничена троттлингом 700 мс.</div>
+    <div class="mt-1">Хендлер ставит <code>clicks.lead2=1</code> и <code>lead2_ts=NOW()</code>. Если у клика есть <code>external_id</code> (<code>cnv_id</code> сети) и <code>external_postback=0</code>, он отправляет конверсионный постбэк на <code>justliketool.ru/rtb/postback.php</code> с <code>payout</code> из <code>rates.rate2</code> (точный период → последняя запись по гео → fallback <code>ZZ</code> → дефолт <code>0.0001</code>). После успешного ответа ставится <code>external_postback=1</code>, чтобы не слать дубли.</div>
+    <div class="mt-1">В этой таблице: <b>Lead2</b> = <code>SUM(c.lead2 &gt; 0)</code>, <b>Revenue</b> = <code>clicks.revenue</code>, при отсутствии — рейт по стране, <b>CR2%</b> = Lead2 / Clicks, <b>CPA(L2)</b> = Cost / Lead2.</div>
     <div class="mt-1"><b>JS%</b> = уникальные <code>click_id</code> с <code>js&gt;0</code> / все уникальные <code>click_id</code> паблишера.</div>
     <div><b>JS клики</b> — уникальные <code>click_id</code> у которых сработал JS-детектор.</div>
     <div><b>Просмотры</b> — сумма инкрементов <code>clicks.page_views</code> от JS-событий <code>page_view</code>.</div>
