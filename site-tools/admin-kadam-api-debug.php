@@ -2,6 +2,7 @@
 declare(strict_types=1);
 /** Kadam v1 API debug console for one campaign. Body is editable; response is shown. */
 require_once __DIR__ . '/../config.php';
+require_once __DIR__ . '/../site-tools/kadam-bid-payload.php';
 
 const KA_BASE = 'https://partners.kadam.net/api/v1';
 
@@ -64,14 +65,7 @@ try {
   $allIds = [];
   foreach ($bids as $grp) if (is_array($grp)) foreach ((array)($grp['countries'] ?? []) as $x) $allIds[(int)$x] = (int)$x;
   $allIds = array_values($allIds);
-  $keepId = 119; // SA
-  $offPathIds = [];
-  foreach ($allIds as $id) if ($id !== $keepId) { $offPathIds[] = 130; $offPathIds[] = (int)$id; }
-  $ops = [
-    ['pathIds'=>$offPathIds, 'action'=>'off'],
-    ['pathIds'=>[130,$keepId], 'action'=>'set', 'mode'=>'fixed', 'bid'=>'0.000100'],
-  ];
-  $offAllExceptSaBody = json_encode(['campaignIds'=>[$cid], 'bids'=>$ops], JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES|JSON_PRETTY_PRINT);
+  $offAllExceptSaBody = json_encode(kbp_payload($cid, $allIds, [119=>['bid'=>0.0001]]), JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES|JSON_PRETTY_PRINT);
 
   if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') {
     $used['method'] = 'PUT';

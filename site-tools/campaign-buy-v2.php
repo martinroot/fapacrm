@@ -3,6 +3,7 @@ declare(strict_types=1);
 /** Site-owned buy automation v2: Kadam v1 cost + MyBid MCP revenue, settings and run log. */
 require_once __DIR__ . '/../config.php';
 require_once __DIR__ . '/../../site-tools/MyBidMcpSite.php';
+require_once __DIR__ . '/../site-tools/kadam-bid-payload.php';
 
 const B2_ALGO = 'site_buy_v2_kadam_v1_mybid_mcp_v1';
 const B2_KADAM = 'https://partners.kadam.net/api/v1';
@@ -342,6 +343,80 @@ function b2_set_campaign_status(mysqli $db, int $campaignId, string $desired): a
           'readback_status' => $check['status'] ?? null];
 }
 
+function b2_country_targets(mysqli $db, int $campaignId): array
+{
+  $token = b2_bearer($db);
+  if ($token === '') return [];
+  $r = b2_http(B2_KADAM . '/campaigns/' . $campaignId, 'GET', null, $token);
+  $j = json_decode($r['raw'], true);
+  if ($r['http'] !== 200 || !is_array($j) || empty($j['success'])) return [];
+  $out = [];
+  foreach ((array)($j['data']['bids'] ?? []) as $grp) {
+    if (!is_array($grp)) continue;
+    foreach ((array)($grp['countries'] ?? []) as $rid) $out[(int)$rid] = (int)$rid;
+  }
+  ksort($out);
+  return array_values($out);
+}
+
+function b2_save_country(mysqli $db, array $post): array
+{
+  $cc = strtoupper(trim((string)($post['geo_cc'] ?? '')));
+  if (!preg_match('/^[A-Z]{2}$/', $cc)) throw new RuntimeException('Выберите страну');
+  $state = (string)($post['geo_state'] ?? 'OFF');
+  if ($state === 'OFF') {
+    $st = $db->prepare('DELETE FROM site_buy_geo_overrides WHERE cc=?');
+    $st->bind_param('s', $cc); $st->execute(); $st->close();
+    return ['cc'=>$cc, 'state'=>'OFF'];
+  }
+  if ($state !== 'ON') throw new RuntimeException('Статус должен быть ON или OFF');
+  $bidRaw = trim((string)($post['geo_bid'] ?? ''));
+  if (!is_numeric($bidRaw)) throw new RuntimeException('Bid должен быть числом');
+  $bid = (float)$bidRaw;
+  if ($bid <= 0 || $bid > 1) throw new RuntimeException('Bid вне диапазона');
+  $limitRaw = trim((string)($post['geo_limit'] ?? ''));
+  if ($limitRaw === '') $limit = null;
+  else {
+    if (!is_numeric($limitRaw)) throw new RuntimeException('Лимит должен быть числом');
+    $limit = (float)$limitRaw;
+    if ($limit < 0) throw new RuntimeException('Лимит отрицательный');
+  }
+  $st = $db->prepare('INSERT INTO site_buy_geo_overrides(cc,bid,spend_limit) VALUES(?,?,?) ON DUPLICATE KEY UPDATE bid=VALUES(bid),spend_limit=VALUES(spend_limit),updated_at=NOW()');
+  $st->bind_param('sdd', $cc, $bid, $limit); $st->execute(); $st->close();
+  return ['cc'=>$cc, 'state'=>'ON', 'bid'=>$bid, 'limit'=>$limit];
+}
+
+function b2_apply_country_payload(mysqli $db, int $campaignId, array $allRids, array $active): array
+{
+  $payload = kbp_payload($campaignId, $allRids, $active);
+  $token = b2_bearer($db);
+  if ($token === '') return ['ok'=>false, 'error'=>'bearer_missing', 'http'=>0];
+  $r = b2_http(B2_KADAM . '/stats/extended/bids', 'PUT', $payload, $token);
+  if ($r['http'] < 200 || $r['http'] >= 300) {
+    return ['ok'=>false, 'error'=>'put_failed_' . $r['http'], 'http'=>$r['http'], 'raw'=>substr($r['raw'],0,200)];
+  }
+  $rb = b2_http(B2_KADAM . '/stats/extended/bids?campaignIds%5B%5D=' . $campaignId . '&perPage=500', 'GET', null, $token);
+  $j = json_decode($rb['raw'], true);
+  $entries = (array)(($j['data']['bids'] ?? [])[$campaignId] ?? []);
+  $disabled = []; $activeSeen = [];
+  foreach ($entries as $e) {
+    if (!is_array($e)) continue;
+    $p = (array)($e['pathIds'] ?? []);
+    $rids = [];
+    for ($i = 0; $i + 1 < count($p); $i += 2) if ((int)$p[$i] === 130) $rids[] = (int)$p[$i+1];
+    if (($e['state'] ?? '') === 'disabled') foreach ($rids as $rid) $disabled[$rid] = true;
+    elseif (($e['state'] ?? '') === 'active') foreach ($rids as $rid) $activeSeen[$rid] = true;
+  }
+  $all = array_fill_keys($allRids, true);
+  foreach (array_keys($active) as $rid) unset($all[$rid]);
+  $missingOff = array_keys(array_diff_key($all, $disabled));
+  $missingOn = array_keys(array_diff_key($active, $activeSeen));
+  $ok = !$missingOff && !$missingOn;
+  return ['ok'=>$ok, 'http'=>$r['http'], 'countries'=>count($allRids), 'off'=>count($all), 'active'=>count($active),
+          'missing_off'=>$missingOff, 'missing_on'=>$missingOn,
+          'error'=>$ok ? null : 'readback_mismatch', 'raw'=>substr($r['raw'],0,200)];
+}
+
 $msg = ''; $err = ''; $rows = []; $dec = []; $source = []; $log = [];
 try {
   $db = db_connect();
@@ -364,6 +439,14 @@ try {
   [$rid2cc, $cc2rid, $allcc] = b2_geo($db);
   $state = b2_campaign_state($db, $campaignId);
   $overrides = b2_geo_overrides($db);
+  $allRids = b2_country_targets($db, $campaignId);
+
+  if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && ($_POST['action'] ?? '') === 'save_country') {
+    $saved = b2_save_country($db, $_POST);
+    $overrides = b2_geo_overrides($db);
+    $msg = 'Страна ' . $saved['cc'] . ' → ' . $saved['state'] . ' сохранена.';
+    b2_log($db, 'country_save', [], ['summary' => sprintf('cc=%s state=%s', $saved['cc'], $saved['state'])], true, null, $from, $to);
+  }
 
   if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && ($_POST['action'] ?? '') === 'save_geo_overrides') {
     $saved = b2_save_geo_overrides($db, $_POST);
@@ -406,7 +489,7 @@ try {
     else $err = 'Не удалось применить bid/status: ' . json_encode($results, JSON_UNESCAPED_UNICODE);
   }
 
-  $fresh = (($_POST['action'] ?? '') === 'run');
+  $fresh = false;
   $kadam = b2_kadam_today($db, $rid2cc, $campaignId, $to);
   $mbToday = b2_mybid_range($tagId, $to, $to, $fresh);
   $mbWindow = b2_mybid_range($tagId, $from, $to, $fresh);
@@ -416,21 +499,23 @@ try {
   $dec = b2_algo($ctx, $settings, $overrides);
   $rows = $dec['rows'];
 
-  if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && ($_POST['action'] ?? '') === 'run') {
-    $apply = (string)($_POST['apply'] ?? '') === '1';
-    $canApply = $apply && $source['kadam'] === 'ok' && $source['mybid_today'] === 'ok' && $source['mybid_window'] === 'ok';
-    $upd = ['ok' => false, 'error' => 'dry_run', 'raw' => ''];
-    if ($canApply) $upd = b2_kadam_update($db, $campaignId, (array)$dec['countryTarget']);
-    $detail = ['countries' => count((array)$dec['countryTarget']), 'apply' => $apply, 'update' => $upd,
-               'sources' => $source, 'campaign_id' => $campaignId, 'mybid_tag_id' => $tagId];
-    $ok = $apply ? !empty($upd['ok']) : true;
-    b2_log($db, $apply ? 'apply' : 'dry', $source, $detail, $ok, $upd['error'] ?? null, $from, $to);
-    if (!$apply) $msg = 'Тестовый запуск: Kadam не менялся.';
-    elseif ($ok) $msg = 'Автоматизация применена: обновлены ставки ' . count((array)$dec['countryTarget']) . ' гео.';
-    else $err = 'Kadam отклонил обновление: ' . (string)($upd['error'] ?? 'unknown');
+  $spendByCc = [];
+  foreach ((array)($kadam['by'] ?? []) as $cc => $v) $spendByCc[$cc] = (float)($v['spend'] ?? 0);
+  $activeBids = kbp_active_bids($overrides, $spendByCc, $cc2rid);
+  $activeCc = array_values(array_map(fn($x) => (string)($x['cc'] ?? ''), $activeBids));
+
+  if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && ($_POST['action'] ?? '') === 'apply_country_payload') {
+    if (!$allRids) throw new RuntimeException('Не удалось прочитать список стран РК');
+    if ($source['kadam'] !== 'ok') throw new RuntimeException('Kadam источник недоступен: ' . $source['kadam']);
+    $upd = b2_apply_country_payload($db, $campaignId, $allRids, $activeBids);
+    $summary = sprintf('countries=%d off=%d active=%d http=%d status=%s', (int)$upd['countries'], (int)$upd['off'], (int)$upd['active'], (int)$upd['http'], empty($upd['ok']) ? 'FAIL' : 'OK');
+    $detail = ['summary' => $summary, 'countries' => (int)$upd['countries'], 'active' => $activeCc, 'error' => $upd['error'] ?? null];
+    b2_log($db, 'country_apply', $source, $detail, !empty($upd['ok']), $upd['error'] ?? null, $from, $to);
+    if (!empty($upd['ok'])) $msg = 'Ставки обновлены: ' . $summary;
+    else $err = 'Не удалось обновить ставки: ' . $summary . ' ' . (string)($upd['error'] ?? '');
   }
 
-  $q = $db->query('SELECT * FROM site_buy_log ORDER BY id DESC LIMIT 30');
+  $q = $db->query("SELECT created_at,action,countries,ok,detail FROM site_buy_log WHERE action IN ('country_apply','country_save') ORDER BY id DESC LIMIT 5");
   if ($q) while ($r = $q->fetch_assoc()) $log[] = $r;
 } catch (Throwable $e) {
   $err = $e->getMessage();
@@ -474,6 +559,59 @@ try {
 </div>
 
 <div class="card mb-3">
+  <div class="card-header">Управление гео — новый принцип</div>
+  <div class="card-body">
+    <div class="small text-muted mb-2">
+      В базе хранятся только включённые страны. Сейчас активны: <b><?=h($activeCc ? implode(', ', $activeCc) : 'нет')?></b>.
+      Запрос для Kadam собирается как на странице <a href="menu.php?page=kadam_api_debug">Kadam API debug</a>:
+      первый объект <code>bids</code> выключает все страны, второй ставит ставку активной.
+    </div>
+    <form method="post" class="row g-2 align-items-end mb-3" onsubmit="return confirm('Сохранить страну в базе?');">
+      <input type="hidden" name="action" value="save_country">
+      <div class="col-md-4">
+        <label class="form-label small mb-0">Страна</label>
+        <select class="form-select form-select-sm" name="geo_cc" id="geo_cc" onchange="b2FillGeo(this.value)">
+          <?php foreach ($allcc as $cc): ?>
+            <option value="<?=h((string)$cc)?>" <?=((string)$cc === 'SA' ? 'selected' : '')?>><?=h((string)$cc)?></option>
+          <?php endforeach; ?>
+        </select>
+      </div>
+      <div class="col-md-2">
+        <label class="form-label small mb-0">Статус</label>
+        <select class="form-select form-select-sm" name="geo_state" id="geo_state">
+          <option value="ON">ON</option>
+          <option value="OFF" selected>OFF</option>
+        </select>
+      </div>
+      <div class="col-md-3">
+        <label class="form-label small mb-0">Bid</label>
+        <input class="form-control form-control-sm" type="number" step="0.000001" min="0.000001" max="1" name="geo_bid" id="geo_bid" value="0.000100">
+      </div>
+      <div class="col-md-3">
+        <label class="form-label small mb-0">Лимит $</label>
+        <input class="form-control form-control-sm" type="number" step="0.01" min="0" name="geo_limit" id="geo_limit" placeholder="∞">
+      </div>
+      <div class="col-12"><button class="btn btn-sm btn-primary" type="submit">Сохранить страну</button></div>
+    </form>
+    <form method="post" onsubmit="return confirm('Отправить OFF + ставки в Kadam?');">
+      <input type="hidden" name="action" value="apply_country_payload">
+      <button class="btn btn-sm btn-warning" type="submit">Применить к Kadam</button>
+      <span class="small text-muted ms-2">OFF или превышение лимита = страна выключается. Лог — 1 строка, последние 5 запросов.</span>
+    </form>
+    <script>
+      var b2GeoMap = <?=json_encode($overrides, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)?>;
+      function b2FillGeo(cc) {
+        var o = b2GeoMap[cc] || null;
+        document.getElementById('geo_state').value = o ? 'ON' : 'OFF';
+        document.getElementById('geo_bid').value = o && o.bid ? Number(o.bid).toFixed(6) : '0.000100';
+        document.getElementById('geo_limit').value = o && o.spend_limit ? Number(o.spend_limit).toFixed(2) : '';
+      }
+      b2FillGeo(document.getElementById('geo_cc').value);
+    </script>
+  </div>
+</div>
+
+<div class="card mb-3">
   <div class="card-header">Параметры</div>
   <div class="card-body">
     <form method="post" class="row g-2">
@@ -495,12 +633,7 @@ try {
       | MyBid today <b><?=h((string)($source['mybid_today'] ?? 'n/a'))?></b>
       | MyBid <?=(int)($settings['window_days'] ?? 14)?>d <b><?=h((string)($source['mybid_window'] ?? 'n/a'))?></b></div>
     <div class="small text-muted">Window: <?=h((string)($from ?? ''))?> → <?=h((string)($to ?? ''))?> | Kadam campaign <?=(int)($campaignId ?? 0)?> | MyBid tag <?=(int)($tagId ?? 0)?></div>
-    <form method="post" class="mt-2" onsubmit="return confirm('Запустить автоматизацию и применить ставки?');">
-      <input type="hidden" name="action" value="run">
-      <label class="me-3"><input type="checkbox" name="apply" value="1"> применить к Kadam</label>
-      <label class="me-3"><input type="checkbox" name="force" value="1"> force ON</label>
-      <button class="btn btn-sm btn-warning" type="submit">Запустить автоматизацию</button>
-    </form>
+    <div class="small text-muted mt-2">Автозапуск снят. Управление ставками — через карточку «Управление гео — новый принцип».</div>
   </div>
 </div>
 
@@ -540,20 +673,23 @@ try {
 </div>
 
 <div class="card mb-3">
-  <div class="card-header">Лог запуска автоматизации</div>
+  <div class="card-header">Последние 5 запросов</div>
   <div class="table-responsive">
     <table class="table table-sm table-striped mb-0">
-      <thead><tr><th>Время</th><th>Кто</th><th>Действие</th><th>Гео</th><th>OK</th><th>Детали</th></tr></thead>
+      <thead><tr><th>Время</th><th>Действие</th><th>Гео</th><th>OK</th><th>Строка лога</th></tr></thead>
       <tbody>
-      <?php if (!$log): ?><tr><td colspan="6" class="text-center text-muted">Запусков пока нет.</td></tr><?php endif; ?>
+      <?php if (!$log): ?><tr><td colspan="5" class="text-center text-muted">Запросов пока нет.</td></tr><?php endif; ?>
       <?php foreach ($log as $l): ?>
+        <?php
+          $d = json_decode((string)($l['detail'] ?? ''), true);
+          $line = is_array($d) ? (string)($d['summary'] ?? json_encode($d, JSON_UNESCAPED_UNICODE)) : (string)($l['detail'] ?? '');
+        ?>
         <tr>
           <td><?=h((string)$l['created_at'])?></td>
-          <td><?=h((string)($l['actor'] ?? ''))?></td>
           <td><?=h((string)$l['action'])?></td>
           <td class="text-end"><?=(int)$l['countries']?></td>
           <td><?=((int)$l['ok'] === 1 ? '✅' : '❌')?></td>
-          <td class="small"><code><?=h(substr((string)($l['detail'] ?? ''), 0, 300))?></code></td>
+          <td class="small"><code><?=h($line)?></code></td>
         </tr>
       <?php endforeach; ?>
       </tbody>
