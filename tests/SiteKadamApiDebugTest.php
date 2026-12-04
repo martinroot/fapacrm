@@ -5,7 +5,8 @@ function ka_assert(bool $ok, string $msg): void { if (!$ok) { echo "FAIL {$msg}\
 $s = file_get_contents(__DIR__ . '/../site-tools/admin-kadam-api-debug.php');
 ka_assert(is_string($s), 'kadam api debug page exists');
 foreach (['PUT /campaigns/{id}/bid', 'PUT /stats/extended/bids', 'GET /stats/extended/bids',
-          'POST /campaigns/validate', 'GET /dictionaries/countries', 'site_buy_log', 'debug_call'] as $needle) {
+          'POST /campaigns/validate', 'GET /dictionaries/countries', 'site_buy_log', 'debug_call',
+          'off_all_except_sa', "'action'=>'off'", "'action'=>'set'"] as $needle) {
   ka_assert(str_contains($s, $needle), 'debug page has ' . $needle);
 }
 echo "PASS SiteKadamApiDebug\n";

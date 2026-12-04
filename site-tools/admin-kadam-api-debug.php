@@ -61,6 +61,15 @@ try {
   $bids = (array)(($curJson['data']['bids'] ?? []));
   $defaultBody = json_encode(['bids'=>$bids], JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES|JSON_PRETTY_PRINT);
 
+  $allIds = [];
+  foreach ($bids as $grp) if (is_array($grp)) foreach ((array)($grp['countries'] ?? []) as $x) $allIds[(int)$x] = (int)$x;
+  $allIds = array_values($allIds);
+  $keepId = 119; // SA
+  $ops = [];
+  foreach ($allIds as $id) if ($id !== $keepId) $ops[] = ['pathIds'=>[130,$id], 'action'=>'off'];
+  $ops[] = ['pathIds'=>[130,$keepId], 'action'=>'set', 'mode'=>'fixed', 'bid'=>'0.000100'];
+  $offAllExceptSaBody = json_encode(['campaignIds'=>[$cid], 'bids'=>$ops], JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES|JSON_PRETTY_PRINT);
+
   if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && (string)($_POST['action'] ?? '') === 'debug_call') {
     $used['method'] = strtoupper(trim((string)($_POST['method'] ?? 'GET')));
     $used['path'] = trim((string)($_POST['path'] ?? ''));
@@ -111,6 +120,7 @@ try {
           <select class="form-select form-select-sm" id="preset">
             <option value="bid">PUT /campaigns/{id}/bid</option>
             <option value="bid_ext_off">PUT /stats/extended/bids — off</option>
+            <option value="off_all_except_sa">PUT /stats/extended/bids — всё OFF + ставка SA</option>
             <option value="bid_ext_on">PUT /stats/extended/bids — on</option>
             <option value="bid_ext_remove">PUT /stats/extended/bids — remove</option>
             <option value="bid_ext_get">GET /stats/extended/bids</option>
@@ -169,10 +179,12 @@ try {
 <script>
 (function(){
   var cid = <?=json_encode((int)($cid ?? 948645))?>;
+  var allOffBody = <?=json_encode((string)($offAllExceptSaBody ?? ''), JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES)?>;
   var b = document.getElementById('body'), m = document.getElementById('method'), p = document.getElementById('path');
   var presets = {
     bid:{method:'PUT',path:'/campaigns/{id}/bid',body:JSON.stringify({bids:[{bid:0.0001,leadCost:0.01,countries:[119]}]},null,2)},
     bid_ext_off:{method:'PUT',path:'/stats/extended/bids',body:JSON.stringify({campaignIds:[cid],bids:[{pathIds:[130,131],action:'off'}]},null,2)},
+    off_all_except_sa:{method:'PUT',path:'/stats/extended/bids',body:allOffBody},
     bid_ext_on:{method:'PUT',path:'/stats/extended/bids',body:JSON.stringify({campaignIds:[cid],bids:[{pathIds:[130,131],action:'on'}]},null,2)},
     bid_ext_remove:{method:'PUT',path:'/stats/extended/bids',body:JSON.stringify({campaignIds:[cid],bids:[{pathIds:[130,131],action:'remove'}]},null,2)},
     bid_ext_get:{method:'GET',path:'/stats/extended/bids?campaignIds%5B%5D='+cid+'&perPage=500',body:''},
