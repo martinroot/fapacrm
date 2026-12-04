@@ -2,6 +2,7 @@
 declare(strict_types=1);
 /** Kadam campaigns list with v1 start/stop actions. */
 require_once __DIR__ . '/../config.php';
+require_once __DIR__ . '/../site-tools/kadam-write-lock.php';
 
 const KC_BASE = 'https://partners.kadam.net/api/v1';
 const KC_TARGET_CAMPAIGN = 948645;
@@ -69,21 +70,7 @@ function kc_is_own_domain(array $c): bool
 $msg = '';
 $err = '';
 try {
-  if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
-    $cid = (int)($_POST['campaign_id'] ?? 0);
-    $action = (string)($_POST['action'] ?? '');
-    if ($cid <= 0 || !in_array($action, ['start', 'stop'], true)) {
-      throw new RuntimeException('Некорректный запрос');
-    }
-    $path = $action === 'start' ? '/campaigns/activate' : '/campaigns/pause';
-    $r = kc_http($path, 'POST', ['campaignIds' => [$cid]]);
-    $j = json_decode($r['raw'], true);
-    if ($r['http'] !== 200 || !is_array($j) || empty($j['success'])) {
-      throw new RuntimeException('Kadam отклонил действие: HTTP ' . $r['http'] . ' ' . substr($r['raw'], 0, 300));
-    }
-    $rb = kc_campaign($cid);
-    $msg = 'Кампания ' . $cid . ': ' . ($action === 'start' ? 'старт' : 'стоп') . ', readback — ' . kc_status($rb);
-  }
+  // Kadam writes disabled: use kadam_api_debug only.
 
   if (kc_bearer() === '') throw new RuntimeException('Нет Kadam bearer в CRM');
   $archive = (int)($_GET['archive'] ?? 0);

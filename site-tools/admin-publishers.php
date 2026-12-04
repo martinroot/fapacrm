@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/../config.php';
+require_once __DIR__ . '/../site-tools/kadam-write-lock.php';
 require_once __DIR__ . '/../site-tools/publisher-mode.php';
 global $DB_NAME, $CFG;
 
@@ -120,28 +121,6 @@ function pb_zones(array $ids): array {
   }
   return array_values($out);
 }
-function pb_block(string $token, int $campaignId, array $zones): array {
-  $calls = [];
-  foreach (array_chunk($zones, 500) as $chunk) {
-    $r = pb_http('/stats/sites/block','POST',['campaignIds'=>[$campaignId],'zones'=>$chunk], $token);
-    $calls[] = ['http'=>$r['http'], 'ok'=>!empty($r['json']['success']), 'raw'=>substr($r['raw'],0,300)];
-    if ($r['http'] < 200 || $r['http'] >= 300 || empty($r['json']['success'])) {
-      return ['ok'=>false, 'calls'=>$calls, 'error'=>substr($r['raw'],0,300)];
-    }
-  }
-  return ['ok'=>true, 'calls'=>$calls, 'sent'=>count($zones)];
-}
-function pb_unblock(string $token, int $campaignId, array $zones): array {
-  $calls = [];
-  foreach (array_chunk($zones, 500) as $chunk) {
-    $r = pb_http('/stats/sites/unblock','POST',['campaignIds'=>[$campaignId],'zones'=>$chunk], $token);
-    $calls[] = ['http'=>$r['http'], 'ok'=>!empty($r['json']['success']), 'raw'=>substr($r['raw'],0,300)];
-    if ($r['http'] < 200 || $r['http'] >= 300 || empty($r['json']['success'])) {
-      return ['ok'=>false, 'calls'=>$calls, 'error'=>substr($r['raw'],0,300)];
-    }
-  }
-  return ['ok'=>true, 'calls'=>$calls, 'sent'=>count($zones)];
-}
 function pb_readback(string $token, int $campaignId, string $from, string $to, array $zones): array {
   $want = array_fill_keys($zones, true); $found = []; $page = 1;
   do {
@@ -181,17 +160,6 @@ function pb_blacklist_ids(string $token, int $campaignId, string $from, string $
   } while ($hasNext && $page < 50);
   return array_keys($ids);
 }
-function pb_apply_blacklist(mysqli $conn, int $campaignId, array $zones, string $from, string $to): array {
-  $token = pb_bearer($conn);
-  if ($token === '') return ['ok'=>false, 'error'=>'Нет Kadam bearer в CRM'];
-  $zones = pb_zones($zones);
-  if (!$zones) return ['ok'=>false, 'error'=>'Пустой список паблишеров'];
-  $block = pb_block($token, $campaignId, $zones);
-  if (empty($block['ok'])) return ['ok'=>false, 'block'=>$block, 'sent'=>count($zones)];
-  $rb = pb_readback($token, $campaignId, $from, $to, $zones);
-  return ['ok'=>$rb['count'] === count($zones), 'block'=>$block, 'readback'=>$rb, 'sent'=>count($zones)];
-}
-
 /* ---------- defaults / period ---------- */
 $today   = (new DateTime('today'))->format('Y-m-d');
 $weekAgo = (new DateTime('-7 days'))->format('Y-m-d');
@@ -394,7 +362,7 @@ $kadamResult = null;
 $blackIds = [];
 
 /* ---------- action ---------- */
-if ($action === 'build_bl' || $action === 'send_kadam' || $action === 'unblock_kadam') {
+if (($action === 'build_bl' || $action === 'send_kadam' || $action === 'unblock_kadam') && !kadam_api_write_locked()) {
   $selected = req_param('pub', null);
   if (is_array($selected) && $selected) {
     $blackIds = pb_zones($selected);
@@ -627,14 +595,8 @@ if ($isCron) {
       <div class="col-6 col-md-3 mt-2">
         <button name="action" value="build_bl" class="btn btn-outline-secondary w-100">Сформировать <?=h($labels['candidate'])?></button>
       </div>
-      <div class="col-6 col-md-3 mt-2">
-        <button name="action" value="send_kadam" class="btn btn-danger w-100" onclick="return confirm('Применить выбранных паблишеров в Kadam?');"><?=h($labels['action'])?></button>
-      </div>
-      <div class="col-6 col-md-3 mt-2">
-        <button name="action" value="unblock_kadam" class="btn btn-outline-warning w-100" onclick="return confirm('Отменить выбранное действие?');"><?=h($labels['undo'])?></button>
-      </div>
       <div class="col-12 mt-2 text-muted small">
-        Используется Kadam v1: <code>POST /stats/sites/block</code> с <code>zones</code> и readback через <code>POST /stats/sites</code> (<code>view=blacklist</code>, <code>isInBlackList=true</code>). Токен берётся из защищённого CRM-представления.
+        Kadam API write отключён. Все действия выполняются только через <a href="menu.php?page=kadam_api_debug">Kadam API debug</a>.
       </div>
     </div>
     <hr>

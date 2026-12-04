@@ -2,6 +2,7 @@
 declare(strict_types=1);
 /** Site-owned buy automation v2: Kadam v1 cost + MyBid MCP revenue, settings and run log. */
 require_once __DIR__ . '/../config.php';
+require_once __DIR__ . '/../site-tools/kadam-write-lock.php';
 require_once __DIR__ . '/../../site-tools/MyBidMcpSite.php';
 require_once __DIR__ . '/../site-tools/kadam-bid-payload.php';
 
@@ -267,33 +268,6 @@ function b2_algo(array $ctx, array $s, array $overrides = []): array
   return ['rows' => $rows, 'countryTarget' => $ct, 'freq' => $freq];
 }
 
-function b2_kadam_update(mysqli $db, int $campaignId, array $ct): array
-{
-  if (!$ct) return ['ok' => false, 'error' => 'empty_target', 'raw' => ''];
-  $token = b2_bearer($db);
-  if ($token === '') return ['ok' => false, 'error' => 'bearer_missing', 'raw' => ''];
-  $base = B2_KADAM . '/campaigns/' . $campaignId;
-  $g = b2_http($base, 'GET', null, $token);
-  $j = json_decode($g['raw'], true);
-  if ($g['http'] !== 200 || !is_array($j) || empty($j['success'])) return ['ok' => false, 'error' => 'get_failed', 'raw' => substr($g['raw'], 0, 200)];
-  $bids = (array)($j['data']['bids'] ?? []);
-  if (!$bids) $bids = [['bid' => 0.0001, 'leadCost' => 0.01, 'countries' => []]];
-  $first = null;
-  foreach ($bids as $i => $grp) if (isset($grp['countries']) && is_array($grp['countries'])) { $first = $i; break; }
-  if ($first === null) { $bids[] = ['bid' => 0.0001, 'leadCost' => 0.01, 'countries' => []]; $first = count($bids) - 1; }
-  $rids = array_map('intval', array_keys($ct));
-  foreach ($bids as $i => &$grp) if (isset($grp['countries']) && is_array($grp['countries'])) $grp['countries'] = array_values(array_diff($grp['countries'], $rids));
-  unset($grp);
-  foreach ($ct as $rid => $v) {
-    $bids[$first]['countries'][] = (int)$rid;
-    $bids[$first]['bid'] = (float)$v['bid'];
-    $bids[$first]['leadCost'] = (float)($v['leadCost'] ?? 0.01);
-  }
-  $bids[$first]['countries'] = array_values(array_unique(array_map('intval', $bids[$first]['countries'])));
-  $p = b2_http($base . '/bid', 'PUT', ['bids' => $bids], $token);
-  return ['ok' => $p['http'] === 200, 'error' => $p['http'] === 200 ? null : 'put_failed_' . $p['http'], 'raw' => substr($p['raw'], 0, 300)];
-}
-
 function b2_campaign_state(mysqli $db, int $campaignId): array
 {
   $token = b2_bearer($db);
@@ -310,37 +284,6 @@ function b2_campaign_state(mysqli $db, int $campaignId): array
   $status = (int)($c['status'] ?? -1);
   $class = in_array($status, [1, 10], true) ? 'active' : ($status === 0 ? 'paused' : 'other');
   return ['ok' => true, 'status' => $status, 'status_class' => $class, 'bid' => $bid, 'bids' => $bids];
-}
-
-function b2_set_campaign_bid(mysqli $db, int $campaignId, float $bid): array
-{
-  if ($bid <= 0 || $bid > 1) return ['ok' => false, 'error' => 'bid_out_of_range'];
-  $state = b2_campaign_state($db, $campaignId);
-  if (empty($state['ok'])) return ['ok' => false, 'error' => $state['error'] ?? 'state_failed'];
-  $bids = (array)($state['bids'] ?? []);
-  if (!$bids) $bids = [['bid' => $bid, 'leadCost' => 0.01, 'countries' => []]];
-  foreach ($bids as &$grp) if (is_array($grp)) $grp['bid'] = $bid;
-  unset($grp);
-  $token = b2_bearer($db);
-  $r = b2_http(B2_KADAM . '/campaigns/' . $campaignId . '/bid', 'PUT', ['bids' => $bids], $token);
-  if ($r['http'] !== 200) return ['ok' => false, 'error' => 'bid_put_failed_' . $r['http'], 'raw' => substr($r['raw'], 0, 200)];
-  $check = b2_campaign_state($db, $campaignId);
-  return ['ok' => !empty($check['ok']) && abs((float)($check['bid'] ?? 0) - $bid) < 1e-9,
-          'error' => empty($check['ok']) ? 'readback_failed' : null,
-          'readback_bid' => $check['bid'] ?? null];
-}
-
-function b2_set_campaign_status(mysqli $db, int $campaignId, string $desired): array
-{
-  if (!in_array($desired, ['active', 'paused'], true)) return ['ok' => false, 'error' => 'status_not_allowed'];
-  $token = b2_bearer($db);
-  $path = $desired === 'active' ? '/campaigns/activate' : '/campaigns/pause';
-  $r = b2_http(B2_KADAM . $path, 'POST', ['campaignIds' => [$campaignId]], $token);
-  if ($r['http'] !== 200) return ['ok' => false, 'error' => 'status_post_failed_' . $r['http'], 'raw' => substr($r['raw'], 0, 200)];
-  $check = b2_campaign_state($db, $campaignId);
-  return ['ok' => !empty($check['ok']) && ($check['status_class'] ?? '') === $desired,
-          'error' => empty($check['ok']) ? 'readback_failed' : null,
-          'readback_status' => $check['status'] ?? null];
 }
 
 function b2_country_targets(mysqli $db, int $campaignId): array
@@ -386,37 +329,6 @@ function b2_save_country(mysqli $db, array $post): array
   return ['cc'=>$cc, 'state'=>'ON', 'bid'=>$bid, 'limit'=>$limit];
 }
 
-function b2_apply_country_payload(mysqli $db, int $campaignId, array $allRids, array $active): array
-{
-  $payload = kbp_payload($campaignId, $allRids, $active);
-  $token = b2_bearer($db);
-  if ($token === '') return ['ok'=>false, 'error'=>'bearer_missing', 'http'=>0];
-  $r = b2_http(B2_KADAM . '/stats/extended/bids', 'PUT', $payload, $token);
-  if ($r['http'] < 200 || $r['http'] >= 300) {
-    return ['ok'=>false, 'error'=>'put_failed_' . $r['http'], 'http'=>$r['http'], 'raw'=>substr($r['raw'],0,200)];
-  }
-  $rb = b2_http(B2_KADAM . '/stats/extended/bids?campaignIds%5B%5D=' . $campaignId . '&perPage=500', 'GET', null, $token);
-  $j = json_decode($rb['raw'], true);
-  $entries = (array)(($j['data']['bids'] ?? [])[$campaignId] ?? []);
-  $disabled = []; $activeSeen = [];
-  foreach ($entries as $e) {
-    if (!is_array($e)) continue;
-    $p = (array)($e['pathIds'] ?? []);
-    $rids = [];
-    for ($i = 0; $i + 1 < count($p); $i += 2) if ((int)$p[$i] === 130) $rids[] = (int)$p[$i+1];
-    if (($e['state'] ?? '') === 'disabled') foreach ($rids as $rid) $disabled[$rid] = true;
-    elseif (($e['state'] ?? '') === 'active') foreach ($rids as $rid) $activeSeen[$rid] = true;
-  }
-  $all = array_fill_keys($allRids, true);
-  foreach (array_keys($active) as $rid) unset($all[$rid]);
-  $missingOff = array_keys(array_diff_key($all, $disabled));
-  $missingOn = array_keys(array_diff_key($active, $activeSeen));
-  $ok = !$missingOff && !$missingOn;
-  return ['ok'=>$ok, 'http'=>$r['http'], 'countries'=>count($allRids), 'off'=>count($all), 'active'=>count($active),
-          'missing_off'=>$missingOff, 'missing_on'=>$missingOn,
-          'error'=>$ok ? null : 'readback_mismatch', 'raw'=>substr($r['raw'],0,200)];
-}
-
 $msg = ''; $err = ''; $rows = []; $dec = []; $source = []; $log = [];
 try {
   $db = db_connect();
@@ -427,7 +339,7 @@ try {
   $to = gmdate('Y-m-d');
   $from = gmdate('Y-m-d', strtotime($to . ' -' . ($days - 1) . ' days'));
 
-  if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && ($_POST['action'] ?? '') === 'save_settings') {
+  if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && ($_POST['action'] ?? '') === 'save_settings' && !kadam_api_write_locked()) {
     b2_save_settings($db, $_POST);
     $settings = b2_settings($db);
     $campaignId = (int)$settings['kadam_campaign_id'];
@@ -441,21 +353,21 @@ try {
   $overrides = b2_geo_overrides($db);
   $allRids = b2_country_targets($db, $campaignId);
 
-  if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && ($_POST['action'] ?? '') === 'save_country') {
+  if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && ($_POST['action'] ?? '') === 'save_country' && !kadam_api_write_locked()) {
     $saved = b2_save_country($db, $_POST);
     $overrides = b2_geo_overrides($db);
     $msg = 'Страна ' . $saved['cc'] . ' → ' . $saved['state'] . ' сохранена.';
     b2_log($db, 'country_save', [], ['summary' => sprintf('cc=%s state=%s', $saved['cc'], $saved['state'])], true, null, $from, $to);
   }
 
-  if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && ($_POST['action'] ?? '') === 'save_geo_overrides') {
+  if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && ($_POST['action'] ?? '') === 'save_geo_overrides' && !kadam_api_write_locked()) {
     $saved = b2_save_geo_overrides($db, $_POST);
     $overrides = b2_geo_overrides($db);
     $msg = 'Лимиты и Bid по гео сохранены: ' . $saved . '.';
     b2_log($db, 'geo_overrides', [], ['saved' => $saved, 'cc' => array_keys($overrides)], true, null, $from, $to);
   }
 
-  if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && ($_POST['action'] ?? '') === 'save_bid_status') {
+  if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && ($_POST['action'] ?? '') === 'save_bid_status' && !kadam_api_write_locked()) {
     $results = [];
     $details = ['campaign_id' => $campaignId, 'bid' => null, 'status' => null];
     $bidRaw = trim((string)($_POST['bid'] ?? ''));
@@ -504,7 +416,7 @@ try {
   $activeBids = kbp_active_bids($overrides, $spendByCc, $cc2rid);
   $activeCc = array_values(array_map(fn($x) => (string)($x['cc'] ?? ''), $activeBids));
 
-  if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && ($_POST['action'] ?? '') === 'apply_country_payload') {
+  if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && ($_POST['action'] ?? '') === 'apply_country_payload' && !kadam_api_write_locked()) {
     if (!$allRids) throw new RuntimeException('Не удалось прочитать список стран РК');
     if ($source['kadam'] !== 'ok') throw new RuntimeException('Kadam источник недоступен: ' . $source['kadam']);
     $upd = b2_apply_country_payload($db, $campaignId, $allRids, $activeBids);
@@ -551,8 +463,7 @@ try {
             <option value="paused" <?=(($state['status_class'] ?? '') === 'paused' ? 'selected' : '')?>>Paused</option>
           </select>
         </div>
-        <div class="col-12 col-md-3"><button class="btn btn-sm btn-warning w-100" type="submit">Сохранить bid и статус</button></div>
-        <div class="col-12 small text-muted">Bid применяется ко всем группам гео текущей РК. Статус меняется через v1 activate/pause.</div>
+        <div class="col-12 small text-muted">Kadam API write отключён. Статус и ставки только через <a href="menu.php?page=kadam_api_debug">Kadam API debug</a>.</div>
       </form>
     <?php endif; ?>
   </div>
@@ -593,11 +504,7 @@ try {
       </div>
       <div class="col-12"><button class="btn btn-sm btn-primary" type="submit">Сохранить страну</button></div>
     </form>
-    <form method="post" onsubmit="return confirm('Отправить OFF + ставки в Kadam?');">
-      <input type="hidden" name="action" value="apply_country_payload">
-      <button class="btn btn-sm btn-warning" type="submit">Применить к Kadam</button>
-      <span class="small text-muted ms-2">OFF или превышение лимита = страна выключается. Лог — 1 строка, последние 5 запросов.</span>
-    </form>
+      <div class="small text-muted">Kadam API write отключён. Изменения ставок и гео только через <a href="menu.php?page=kadam_api_debug">Kadam API debug</a>.</div>
     <script>
       var b2GeoMap = <?=json_encode($overrides, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)?>;
       function b2FillGeo(cc) {

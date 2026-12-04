@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/../config.php';
+require_once __DIR__ . '/../site-tools/kadam-write-lock.php';
 global $DB_NAME;
 
 $conn = db_connect($DB_NAME);
@@ -102,17 +103,6 @@ function cg_campaign_summary(string $token, int $cid): array
           'spend'=>$spend, 'clicks'=>$clicks, 'cpc'=>$cpc,
           'active_geos'=>count($active), 'geo_in_kadam'=>$geo, 'day'=>$day];
 }
-function cg_set_status(string $token, int $cid, string $desired): array
-{
-  if (!in_array($desired, ['start','stop'], true)) throw new RuntimeException('Неизвестное действие статуса');
-  $path = $desired === 'start' ? '/campaigns/activate' : '/campaigns/pause';
-  $r = cg_http($path,'POST',['campaignIds'=>[$cid]],$token);
-  if ($r['http'] !== 200 || empty($r['json']['success'])) {
-    throw new RuntimeException('Kadam отклонил '.($desired === 'start' ? 'start' : 'stop').': '.substr($r['raw'],0,300));
-  }
-  $rb = cg_http('/campaigns/'.$cid,'GET',null,$token);
-  return ['ok'=>true, 'status'=>(int)(($rb['json']['data'] ?? [])['status'] ?? -1)];
-}
 function pbuy_defaults(): array {
   return [
     'kadam_campaign_id'=>948645, 'mybid_tag_id'=>451024, 'freq'=>2.5,
@@ -144,73 +134,6 @@ function pbuy_save_settings(mysqli $conn, array $post): int {
   return $saved;
 }
 
-function cg_apply(mysqli $conn, int $cid, string $from, string $to): array {
-  $token = cg_bearer($conn);
-  if ($token === '') throw new RuntimeException('Нет Kadam bearer');
-  $before = cg_http('/campaigns/'.$cid,'GET',null,$token);
-  if ($before['http'] !== 200 || empty($before['json']['success'])) {
-    throw new RuntimeException('Не удалось прочитать кампанию: HTTP '.$before['http']);
-  }
-  $campaign = (array)($before['json']['data'] ?? []);
-  $backupDir = dirname(__DIR__, 2).'/site-tools/cache';
-  if (!is_dir($backupDir)) @mkdir($backupDir, 0770, true);
-  $backupFile = $backupDir.'/kadam-geo-backup-'.$cid.'-'.date('Ymd_His').'.json';
-  @file_put_contents($backupFile, json_encode(['campaign'=>$campaign,'from'=>$from,'to'=>$to], JSON_UNESCAPED_UNICODE), LOCK_EX);
-  @chmod($backupFile, 0600);
-
-  $allIds = cg_all_country_ids($conn);
-  $activeIds = cg_active_country_ids($token, $cid, $from, $to);
-  $offIds = array_values(array_diff($allIds, $activeIds));
-
-  // PUT /campaigns/{id}/update: добавляем все страны, кроме исключённой.
-  $payload = $campaign;
-  $payload['countries'] = $allIds;
-  $bids = (array)($payload['bids'] ?? []);
-  if (!$bids) $bids = [['bid'=>0.0001,'leadCost'=>0.01,'countries'=>[]]];
-  $bids[0]['countries'] = $allIds;
-  $payload['bids'] = $bids;
-  $validate = cg_http('/campaigns/validate','POST',$payload,$token);
-  if ($validate['http'] !== 200 || empty($validate['json']['success'])) {
-    throw new RuntimeException('Кампания не прошла validate: '.substr($validate['raw'],0,300));
-  }
-  $update = cg_http('/campaigns/'.$cid.'/update','PUT',$payload,$token);
-  if ($update['http'] !== 200 || empty($update['json']['success'])) {
-    throw new RuntimeException('Не удалось обновить страны: HTTP '.$update['http'].' '.substr($update['raw'],0,300));
-  }
-
-  // Обход без перемодерации: PUT /stats/extended/bids, pathIds = [срез country, id страны].
-  $sent = 0;
-  foreach (array_chunk($offIds, 40) as $chunk) {
-    $bids = [];
-    foreach ($chunk as $id) $bids[] = ['pathIds'=>[CG_SLICE_COUNTRY, (int)$id], 'action'=>'off'];
-    $r = cg_http('/stats/extended/bids','PUT',['campaignIds'=>[$cid],'bids'=>$bids],$token);
-    if ($r['http'] < 200 || $r['http'] >= 300) {
-      throw new RuntimeException('stats/extended/bids off failed: HTTP '.$r['http'].' '.substr($r['raw'],0,300));
-    }
-    $sent += count($chunk);
-  }
-
-  $after = cg_http('/campaigns/'.$cid,'GET',null,$token);
-  $afterCampaign = !empty($after['json']['success']) ? (array)($after['json']['data'] ?? []) : [];
-  $rb = cg_http('/stats/extended/bids?campaignIds%5B%5D='.$cid.'&perPage=500','GET',null,$token);
-  $rbBids = (array)(($rb['json']['data']['bids'] ?? [])[(string)$cid] ?? []);
-
-  $detail = ['campaign_id'=>$cid, 'all'=>count($allIds), 'active'=>count($activeIds),
-             'off_sent'=>$sent, 'off_readback'=>count($rbBids), 'excluded_cc'=>CG_EXCLUDE_CC,
-             'status_before'=>$campaign['status'] ?? null, 'status_after'=>$afterCampaign['status'] ?? null,
-             'backup'=>$backupFile];
-  $d = json_encode($detail, JSON_UNESCAPED_UNICODE);
-  $st = $conn->prepare("INSERT INTO site_buy_log(created_at,actor,action,algorithm,source_status,countries,detail,ok,error) VALUES(NOW(6),?,?,?,?,?,?,?,?)");
-  $actor = (string)($_SERVER['PHP_AUTH_USER'] ?? 'admin');
-  $actionName = 'geo_workaround';
-  $algo = 'kadam_geo_workaround_v1';
-  $src = json_encode(['kadam'=>'ok'], JSON_UNESCAPED_UNICODE);
-  $cnt = count($allIds); $ok = 1; $err = null;
-  $st->bind_param('ssssisis', $actor, $actionName, $algo, $src, $cnt, $d, $ok, $err);
-  $st->execute(); $st->close();
-
-  return $detail;
-}
 // ---------- defaults ----------
 $today   = (new DateTime('today'))->format('Y-m-d');
 $weekAgo = (new DateTime('-7 days'))->format('Y-m-d');
@@ -236,7 +159,7 @@ $token = cg_bearer($conn);
 if ($_SERVER['REQUEST_METHOD'] ?? 'GET' === 'POST') {
   $act = (string)req_param('action','');
   try {
-    if ($act === 'campaign_status') {
+    if ($act === 'campaign_status' && !kadam_api_write_locked()) {
       $res = cg_set_status($token, $campaignId, (string)req_param('campaign_action',''));
       $panelMsg = 'Статус РК обновлён, readback='.$res['status'].'.';
     } elseif ($act === 'save_buy_settings') {
@@ -255,7 +178,7 @@ try {
 }
 
 $geoMsg = null; $geoErr = null; $geoResult = null;
-if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && (string)req_param('action','') === 'apply_geo_workaround') {
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && (string)req_param('action','') === 'apply_geo_workaround' && !kadam_api_write_locked()) {
   try {
     $geoResult = cg_apply($conn, (int)req_param('campaign_id', cg_campaign_id($conn)), $from, $to);
     $geoMsg = 'GEO-обход применён: всего '.$geoResult['all'].', активных '.$geoResult['active']
@@ -523,8 +446,7 @@ $campaignForLimits = $buyPanel['campaign'] ?? [];
       <input type="hidden" name="to" value="<?=h($to)?>">
       <input type="hidden" name="campaign_id" value="<?=h((string)cg_campaign_id($conn))?>">
       <div class="col-12">
-        <button class="btn btn-sm btn-warning" type="submit">GEO-обход: все страны кроме IN + off неактивных</button>
-        <span class="small text-muted ms-2">Неактивные = без кликов и расхода в Kadam за выбранный период. off ставится через <code>/stats/extended/bids</code> без снятия с модерации.</span>
+        <span class="small text-muted">Изменения GEO и ставок только через <a href="menu.php?page=kadam_api_debug">Kadam API debug</a>.</span>
       </div>
     </form>
 

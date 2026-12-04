@@ -1,0 +1,28 @@
+# Kadam API —单一写入规则
+
+## 硬性规则
+
+- Kadam API 的写入**只允许**通过 `menu.php?page=kadam_api_debug` 这一页。
+- 其他所有管理页只读；不允许调用 `stats/extended/bids`, `campaigns/*/update`, `campaigns/*/bid`, `campaigns/activate`, `campaigns/pause`, `stats/sites/block`, `stats/sites/unblock`。
+- 任何 cron、guard、shell、Python、PHP 脚本都不得调用 Kadam 写入端点。
+- 当前目标 РК：`948645`。没有操作员的明确命令，不改其他 campaign。
+- 当前 GEO 基线：**все страны без IN**。变更 GEO 前必须做完整集合校验：`targeted`, `disabled`, `enabled` 三个集合逐一对比，不能只看数量。
+- `pathIds` 是交替数组 `[130, countryId, 130, countryId, ...]`；`130` 是国家切片 ID，必须对每个国家重复。
+- 只用 debug 页的 payload 模板管理：第一对象 `bids` 对所有非目标国家执行 `off`，第二对象对目标国家执行 `set` 固定 ставку。
+- 未经操作员明确批准的改动不执行；每次改动前保存备份，改后读回验证。
+- 禁止在同一轮里“顺手修”其他问题；每一步先报告，等确认。
+
+## 允许的写入流程
+
+1. 打开 `kadam_api_debug`。
+2. 选择已确认的 payload preset。
+3. 人工核对 `campaignIds`、`pathIds`、`action`、`bid`。
+4. 勾选确认，发送。
+5. 在页面的 `API response` 和 `site_buy_log` 中读回状态。
+
+## 禁止
+
+- `PUT /campaigns/{id}/update` 用于日常 GEO 管理（会进 модерация）；
+- 后台脚本自动改 ставки/статус/geo；
+- 未经授权清理或恢复别的 campaign；
+- 把 `pathIds` 中重复的 `130` 当成错误。
