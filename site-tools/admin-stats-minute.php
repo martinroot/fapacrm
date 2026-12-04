@@ -12,8 +12,40 @@ function sm_params(): array
   return [$day, $hour];
 }
 
+function sm_live24(mysqli $db): array
+{
+  $sql = "
+    SELECT DATE_FORMAT(ts,'%Y-%m-%d %H:%i') AS label,
+           SUM(COALESCE(cost,0)) AS spend,
+           SUM(COALESCE(revenue,0)) AS revenue
+    FROM clicks
+    WHERE ts >= DATE_SUB(NOW(), INTERVAL 24 HOUR)
+      AND COALESCE(campaign_id,'') <> '1'
+    GROUP BY DATE_FORMAT(ts,'%Y-%m-%d %H:%i')
+    ORDER BY label";
+  $st = $db->prepare($sql);
+  if (!$st) throw new RuntimeException($db->error);
+  $st->execute();
+  $res = $st->get_result();
+  $points = []; $cumSpend = 0.0; $cumRevenue = 0.0;
+  while ($r = $res->fetch_assoc()) {
+    $cumSpend += (float)($r['spend'] ?? 0);
+    $cumRevenue += (float)($r['revenue'] ?? 0);
+    $points[] = [
+      'label' => (string)($r['label'] ?? ''),
+      'spend' => (float)($r['spend'] ?? 0),
+      'revenue' => (float)($r['revenue'] ?? 0),
+      'cum_spend' => $cumSpend,
+      'cum_revenue' => $cumRevenue,
+    ];
+  }
+  $st->close();
+  return ['points'=>$points, 'spend'=>$cumSpend, 'revenue'=>$cumRevenue];
+}
+
 $err = '';
 $by = [];
+$live = ['points'=>[], 'spend'=>0.0, 'revenue'=>0.0];
 try {
   [$day, $hour] = sm_params();
   $from = $day . ' ' . sprintf('%02d', $hour) . ':00:00';
@@ -24,6 +56,7 @@ try {
   }
 
   $db = db_connect();
+  $live = sm_live24($db);
   $sql = "
     SELECT DATE_FORMAT(ts,'%H:%i') AS label,
            COUNT(*) AS clicks,
@@ -65,12 +98,73 @@ foreach ($by as $d) {
   $totViews += (int)$d['views'];
 }
 $nonZero = array_filter($by, fn($d) => (int)$d['clicks'] > 0 || (int)$d['views'] > 0);
+
+$livePoints = (array)($live['points'] ?? []);
+$maxCum = 0.0;
+foreach ($livePoints as $p) $maxCum = max($maxCum, (float)($p['cum_spend'] ?? 0), (float)($p['cum_revenue'] ?? 0));
+if ($maxCum <= 0) $maxCum = 1.0;
+$chartW = 1000; $chartH = 180; $chartN = max(1, count($livePoints) - 1);
+$chartSpend = []; $chartRevenue = [];
+foreach ($livePoints as $i => $p) {
+  $x = $chartN > 0 ? ($i / $chartN) * $chartW : 0;
+  $ys = $chartH - ((float)($p['cum_spend'] ?? 0) / $maxCum) * $chartH;
+  $yr = $chartH - ((float)($p['cum_revenue'] ?? 0) / $maxCum) * $chartH;
+  $chartSpend[] = sprintf('%.1f,%.1f', $x, $ys);
+  $chartRevenue[] = sprintf('%.1f,%.1f', $x, $yr);
+}
+$tableLive = array_slice($livePoints, -60);
 ?>
+<script>setTimeout(function(){ location.reload(); }, 60000);</script>
 <div class="d-flex justify-content-between align-items-center mb-3">
   <h3 class="mb-0">⏱️ График объёма по минутам</h3>
   <a class="btn btn-sm btn-outline-secondary" href="menu.php?page=dashboard">← Назад</a>
 </div>
 <?php if ($err !== ''): ?><div class="alert alert-danger"><?=h($err)?></div><?php endif; ?>
+
+<div class="card mb-3" id="live24">
+  <div class="card-header d-flex justify-content-between">
+    <span>Live 24h — нарастающий итог</span>
+    <span class="small text-muted">обновление раз в 60 сек</span>
+  </div>
+  <div class="card-body">
+    <div class="row g-2 mb-3">
+      <div class="col-6 col-md-3"><div class="card"><div class="card-body py-2"><div class="small text-muted">Расход Kadam</div><div class="h6 mb-0">$<?=number_format((float)($live['spend'] ?? 0), 4)?></div></div></div></div>
+      <div class="col-6 col-md-3"><div class="card"><div class="card-body py-2"><div class="small text-muted">Доход Сетки</div><div class="h6 mb-0">$<?=number_format((float)($live['revenue'] ?? 0), 4)?></div></div></div></div>
+    </div>
+    <div style="overflow-x:auto;">
+      <svg viewBox="0 0 <?=$chartW?> <?=$chartH + 20?>" width="100%" height="220" preserveAspectRatio="none" role="img" aria-label="cumulative chart">
+        <line x1="0" y1="<?=$chartH?>" x2="<?=$chartW?>" y2="<?=$chartH?>" stroke="#ccc" />
+        <?php if ($chartSpend): ?><polyline fill="none" stroke="#dc3545" stroke-width="2" points="<?=h(implode(' ', $chartSpend))?>" />><?php endif; ?>
+        <?php if ($chartRevenue): ?><polyline fill="none" stroke="#198754" stroke-width="2" points="<?=h(implode(' ', $chartRevenue))?>" />><?php endif; ?>
+      </svg>
+    </div>
+    <div class="small text-muted">
+      <span class="text-danger">●</span> Расход Kadam &nbsp; <span class="text-success">●</span> Доход Сетки &nbsp;
+      cumulative по минутным бакетам <code>clicks.cost</code> / <code>clicks.revenue</code>.
+    </div>
+  </div>
+</div>
+
+<div class="card mb-3">
+  <div class="card-header">Eжеминутная таблица — последние 60 минут</div>
+  <div class="table-responsive">
+    <table class="table table-sm table-striped mb-0">
+      <thead><tr><th>Минута</th><th class="text-end">Расход Kadam</th><th class="text-end">Доход Сетки</th><th class="text-end">Cumulative spend</th><th class="text-end">Cumulative revenue</th></tr></thead>
+      <tbody>
+      <?php if (!$tableLive): ?><tr><td colspan="5" class="text-center text-muted">Нет данных за 24 часа.</td></tr><?php endif; ?>
+      <?php foreach ($tableLive as $p): ?>
+        <tr>
+          <td><?=h((string)($p['label'] ?? ''))?></td>
+          <td class="text-end">$<?=number_format((float)($p['spend'] ?? 0), 4)?></td>
+          <td class="text-end">$<?=number_format((float)($p['revenue'] ?? 0), 4)?></td>
+          <td class="text-end">$<?=number_format((float)($p['cum_spend'] ?? 0), 4)?></td>
+          <td class="text-end">$<?=number_format((float)($p['cum_revenue'] ?? 0), 4)?></td>
+        </tr>
+      <?php endforeach; ?>
+      </tbody>
+    </table>
+  </div>
+</div>
 
 <form class="row g-2 mb-3" method="get">
   <input type="hidden" name="page" value="stats_minute">
