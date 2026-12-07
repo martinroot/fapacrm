@@ -8,6 +8,9 @@
     // Canonical attribution: URL/cookie only. Landing ?cid= is an internal row id and is never used here.
     var click = q.get("click_id") || cookie("vf_click") || q.get("c2") || "";
     var site = q.get("c1") || cookie("vf_site") || "";
+    // Lead2/first-page URLs carry the internal clicks.id as ?cid=; send it so the local proxy can resolve it.
+    var cid = q.get("cid") || (window.__cid_int ? String(window.__cid_int) : "") || "";
+    if (!/^\d+$/.test(cid)) cid = "";
     var uiq = localStorage.getItem("vf_uiq");
     if (!uiq) {
       uiq = (Date.now().toString(16) + Math.random().toString(16).slice(2)).slice(0, 32);
@@ -25,6 +28,7 @@
         event_type: type,
         click_ref: click,
         site_ref: site,
+        click_id_int: cid,
         uiq: uiq,
         seconds: seconds || 0,
         views: views
@@ -48,7 +52,7 @@
     }
 
     function behavior(force) {
-      if (!click || !site) return;
+      if (!click && !cid) return;
       if (force) { send("behavior", activeSec, {scroll: maxScroll}); return; }
       [25, 50, 75, 100].forEach(function (threshold) {
         if (maxScroll >= threshold && !sentScroll[threshold]) {
@@ -67,8 +71,8 @@
     }
 
     // js_ready is the bot/JS proof; page_view increments by one per loaded page.
-    if (click) send("js_ready", 0);
-    if (click && site) send("page_view", 0);
+    if (click || cid) send("js_ready", 0);
+    if ((click && site) || cid) send("page_view", 0);
     window.addEventListener("scroll", trackScroll, {passive: true});
     trackScroll();
 
