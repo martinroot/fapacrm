@@ -393,7 +393,7 @@ try {
   $ctx = ['geo' => ['all_cc' => $allcc, 'cc_to_kadam_id' => $cc2rid], 'kadam' => ['today' => $kadam['by']],
           'mybid' => ['today' => $mbToday['by'], 'window' => $mbWindow['by']]];
   $extEntries = b2_extended_entries($db, $campaignId);
-  $activeRids = b2_extended_active($extEntries, $campaignId);
+  $activeRids = b2_extended_active([$campaignId => $extEntries], $campaignId);
   $dec = b2_algo($ctx, $settings, $overrides, $activeRids);
   $rows = $dec['rows'];
 

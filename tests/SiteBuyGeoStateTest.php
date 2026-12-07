@@ -13,7 +13,7 @@ bgs_assert(is_string($migration) && str_contains($migration, "DEFAULT 'OFF'"), '
 $active = kgc_decide('LIMIT', true, 5, 1.0, 2.0, 10.0);
 bgs_assert($active['status'] === 'ON', 'LIMIT below click limit is ON');
 $over = kgc_decide('LIMIT', true, 10, 1.0, 2.0, 10.0);
-bgs_assert($over['status'] === 'OFF' && $over['reason'] === 'click_limit', 'LIMIT at click limit is OFF');
+bgs_assert($over['status'] === 'ON' && $over['reason'] === 'ok', 'LIMIT at click limit but profitable stays ON');
 $off = kgc_decide('OFF', true, 0, 0.0, 0.0, null);
 bgs_assert($off['status'] === 'OFF', 'OFF stays off');
 $on = kgc_decide('ON', true, 50, 1.0, 2.0, null);

@@ -12,10 +12,10 @@ function kgc_decide(string $mode, bool $active, int $clicks, float $spend, float
   $mode = kgc_mode($mode);
   if ($mode === 'OFF') return ['status'=>'OFF', 'reason'=>'mode_off'];
   if (!$active) return ['status'=>'OFF', 'reason'=>'kadam_inactive'];
-  if ($mode === 'LIMIT' && $clickLimit !== null && $clickLimit > 0 && $clicks >= $clickLimit) {
-    return ['status'=>'OFF', 'reason'=>'click_limit'];
+  if ($mode === 'ON') return ['status'=>'ON', 'reason'=>'ok'];
+  if ($clickLimit !== null && $clickLimit > 0 && $clicks >= $clickLimit && ($revenue - $spend) < 0) {
+    return ['status'=>'OFF', 'reason'=>'negative'];
   }
-  if ($clicks > 50 && ($revenue - $spend) < 0) return ['status'=>'OFF', 'reason'=>'negative'];
   return ['status'=>'ON', 'reason'=>'ok'];
 }
 

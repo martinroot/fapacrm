@@ -5,7 +5,7 @@
 - `kadam_api_debug` — единственная интерактивная страница записи в Kadam.
 - `babe-geo-stop-watch.php` — единственный автоматический Kadam writer; запускается каждую минуту через `/etc/cron.d/babe-geo-stop` с `--apply`.
 - Все остальные админ-страницы не пишут в Kadam.
-- Rule stop geo: Kadam clicks today `> 50` **and** MyBid revenue today `<` Kadam spend today → send `off` for that country.
+- Rule stop geo: только режим `LIMIT` останавливается, когда клики за сегодня достигли лимита **и** доход меньше расхода. Режим `ON` продолжает лить независимо от минуса; режим `OFF` выключен всегда.
 - Если Kadam/MyBid source error/partial — HOLD, записи нет.
 - `site_buy_log.detail` — JSON; всегда использовать `kgc_log_detail()`.
 - Перед изменением cron или live-правил сохранять `/etc/cron.d/babe-geo-stop` и соответствующую таблицу базы.
