@@ -476,8 +476,8 @@ try {
   <div class="card-body">
     <div class="small">Источники: Kadam <b><?=h((string)($source['kadam'] ?? 'n/a'))?></b>
       | MyBid today <b><?=h((string)($source['mybid_today'] ?? 'n/a'))?></b>
-      | MyBid <?=(int)($settings['window_days'] ?? 14)?>d <b><?=h((string)($source['mybid_window'] ?? 'n/a'))?></b></div>
-    <div class="small text-muted">Window: <?=h((string)($from ?? ''))?> → <?=h((string)($to ?? ''))?> | Kadam campaign <?=(int)($campaignId ?? 0)?> | MyBid tag <?=(int)($tagId ?? 0)?></div>
+    </div>
+    <div class="small text-muted">День: <?=h((string)($to ?? ''))?> | Kadam campaign <?=(int)($campaignId ?? 0)?> | MyBid tag <?=(int)($tagId ?? 0)?></div>
     <div class="small text-muted mt-2">Автозапуск снят. Управление ставками — через карточку «Управление гео — новый принцип».</div>
   </div>
 </div>
@@ -487,9 +487,13 @@ try {
   <button class="btn btn-sm btn-outline-primary" type="submit">Сохранить лимит / Bid по гео</button>
   <span class="small text-muted ms-2">Лимит — клики за сегодня по гео; пусто = без лимита. Bid здесь переопределяет ставку для отображения статуса. Kadam API не вызывается.</span>
 </form>
-<div class="table-responsive mb-4">
-  <table class="table table-sm table-striped">
-    <thead><tr><th>CC</th><th class="text-end">Клики сегодня</th><th class="text-end">Расход Kadam</th><th class="text-end">Доход MyBid</th><th class="text-end">ROI</th><th class="text-end">Impr14</th><th class="text-end">Rev14</th><th class="text-end">eCPM14</th><th class="text-end">Лимит кликов</th><th class="text-end">Bid</th><th class="text-center">Режим</th><th class="text-center">Статус сегодня</th></tr></thead>
+<div class="table-responsive mb-4 compact-buy-table">
+  <table class="table table-sm table-striped mb-0">
+    <style>
+      .compact-buy-table th, .compact-buy-table td { padding: 2px 4px !important; font-size: 12px; vertical-align: middle; }
+      .compact-buy-table .form-control, .compact-buy-table .form-select { height: 24px !important; padding: 0 4px !important; font-size: 12px !important; }
+    </style>
+    <thead><tr><th>CC</th><th class="text-end">Клики сегодня</th><th class="text-end">Расход Kadam</th><th class="text-end">Доход MyBid</th><th class="text-end">ROI</th><th class="text-end">Лимит кликов</th><th class="text-end">Bid</th><th class="text-center">Режим</th><th class="text-center">Статус сегодня</th></tr></thead>
     <tbody>
     <?php foreach ($rows as $r): ?>
       <?php $ccKey = (string)$r['cc']; ?>
@@ -499,9 +503,6 @@ try {
         <td class="text-end"><?=number_format((float)$r['spend'], 4)?></td>
         <td class="text-end"><?=number_format((float)$r['rev'], 6)?></td>
         <td class="text-end"><?=($r['roi'] === null ? '-' : number_format((float)$r['roi'], 1) . '%')?></td>
-        <td class="text-end"><?=number_format((int)$r['impr14'])?></td>
-        <td class="text-end"><?=number_format((float)$r['rev14'], 6)?></td>
-        <td class="text-end"><?=number_format((float)$r['ecpm14'], 4)?></td>
         <td class="text-end" style="width:92px;">
           <input class="form-control form-control-sm text-end" type="number" step="1" min="0" placeholder="∞"
                  name="geo_limit[<?=h($ccKey)?>]" value="<?=($r['limit'] === null ? '' : number_format((float)$r['limit'], 0, '.', ''))?>">
@@ -519,9 +520,8 @@ try {
         </td>
         <td class="text-center">
           <?php $st = (string)$r['status']; ?>
-          <span class="badge <?=($st === 'ON' ? 'bg-success' : ($st === 'OFF' ? 'bg-danger' : 'bg-secondary'))?>"><?=h($st)?></span>
-          <?php if (!empty($r['kadam_active'])): ?><div class="small text-success">в Kadam</div><?php else: ?><div class="small text-muted">не в Kadam</div><?php endif; ?>
-          <div class="small text-muted"><?=h((string)($r['reason'] ?? ''))?></div>
+          <?php $title = $st . ' / ' . (string)($r['reason'] ?? '') . ' / ' . (!empty($r['kadam_active']) ? 'Kadam active' : 'Kadam off'); ?>
+          <span class="badge <?=($st === 'ON' ? 'bg-success' : ($st === 'OFF' ? 'bg-danger' : 'bg-secondary'))?>" title="<?=h($title)?>"><?=h($st)?></span>
         </td>
       </tr>
     <?php endforeach; ?>
