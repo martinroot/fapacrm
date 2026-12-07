@@ -146,7 +146,7 @@ function b2_http(string $url, string $method, ?array $body, ?string $token): arr
   $h = ['Content-Type: application/json', 'Accept: application/json'];
   if ($token !== null) $h[] = 'Authorization: Bearer ' . $token;
   $ch = curl_init($url);
-  $opt = [CURLOPT_CUSTOMREQUEST => $method, CURLOPT_RETURNTRANSFER => 1, CURLOPT_TIMEOUT => 60, CURLOPT_CONNECTTIMEOUT => 10, CURLOPT_HTTPHEADER => $h, CURLOPT_ENCODING => ''];
+  $opt = [CURLOPT_CUSTOMREQUEST => $method, CURLOPT_RETURNTRANSFER => 1, CURLOPT_TIMEOUT => 12, CURLOPT_CONNECTTIMEOUT => 5, CURLOPT_HTTPHEADER => $h, CURLOPT_ENCODING => ''];
   if ($body !== null) $opt[CURLOPT_POSTFIELDS] = json_encode($body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
   curl_setopt_array($ch, $opt);
   $raw = curl_exec($ch);
@@ -203,6 +203,30 @@ function b2_kadam_today(mysqli $db, array $rid2cc, int $campaignId, string $day)
     $by[$cc]['spend'] += (float)($row['finance_moneyOut']['value'] ?? 0);
   }
   return ['by' => $by, 'status' => 'ok', 'rows' => count($rows)];
+}
+
+function b2_local_today(mysqli $db, int $campaignId, string $day): array
+{
+  $from = $day . ' 00:00:00';
+  $to = gmdate('Y-m-d 00:00:00', strtotime($day . ' +1 day'));
+  $sql = "SELECT UPPER(TRIM(country)) AS cc, COUNT(*) AS clicks,
+                 SUM(COALESCE(cost,0)) AS spend, SUM(COALESCE(revenue,0)) AS rev
+          FROM clicks
+          WHERE ts >= ? AND ts < ? AND campaign_id=? AND COALESCE(country,'') <> ''
+          GROUP BY UPPER(TRIM(country))";
+  $st = $db->prepare($sql);
+  if (!$st) return [];
+  $cid = (string)$campaignId;
+  $st->bind_param('sss', $from, $to, $cid); $st->execute();
+  $res = $st->get_result(); $by = [];
+  while ($r = $res->fetch_assoc()) {
+    $cc = (string)($r['cc'] ?? '');
+    if ($cc === '') continue;
+    $by[$cc] = ['clicks'=>(int)($r['clicks'] ?? 0), 'spend'=>(float)($r['spend'] ?? 0)];
+    $by[$cc]['rev'] = (float)($r['rev'] ?? 0);
+  }
+  $st->close();
+  return $by;
 }
 
 function b2_extended_entries(mysqli $db, int $cid): array
@@ -356,7 +380,7 @@ function b2_save_country(mysqli $db, array $post): array
   return ['cc'=>$cc, 'state'=>$state, 'bid'=>$bid, 'limit'=>$limit];
 }
 
-$msg = ''; $err = ''; $rows = []; $dec = []; $source = []; $log = []; $geoLog = []; $lastGeoTick = null; $stale = true;
+$msg = ''; $err = ''; $rows = []; $dec = []; $source = []; $log = []; $geoLog = []; $lastGeoTick = null; $stale = true; $degraded = false;
 try {
   $db = db_connect();
   $settings = b2_settings($db);
@@ -387,13 +411,38 @@ try {
 
   $fresh = false;
   $kadam = b2_kadam_today($db, $rid2cc, $campaignId, $to);
+  $degraded = false;
+  $kadamBy = (array)($kadam['by'] ?? []);
+  $kadamSource = (string)($kadam['status'] ?? 'error');
+  if ($kadamSource !== 'ok') {
+    $degraded = true;
+    $kadamSource = 'fallback_local';
+    $kadamBy = b2_local_today($db, $campaignId, $to);
+  }
   $mbToday = b2_mybid_range($tagId, $to, $to, $fresh);
   $mbWindow = b2_mybid_range($tagId, $from, $to, $fresh);
-  $source = ['kadam' => $kadam['status'], 'mybid_today' => $mbToday['status'], 'mybid_window' => $mbWindow['status']];
-  $ctx = ['geo' => ['all_cc' => $allcc, 'cc_to_kadam_id' => $cc2rid], 'kadam' => ['today' => $kadam['by']],
-          'mybid' => ['today' => $mbToday['by'], 'window' => $mbWindow['by']]];
+  $mbSource = (string)($mbToday['status'] ?? 'error');
+  $mbTodayBy = (array)($mbToday['by'] ?? []);
+  if ($mbSource !== 'ok') {
+    $degraded = true;
+    $mbSource = 'fallback_clicks';
+    $mbTodayBy = [];
+    foreach ($kadamBy as $cc => $v) {
+      $mbTodayBy[$cc] = ['rev'=>(float)($v['rev'] ?? 0), 'impr'=>0, 'clicks'=>(int)($v['clicks'] ?? 0)];
+    }
+  }
+  $source = ['kadam' => $kadamSource, 'mybid_today' => $mbSource, 'mybid_window' => $mbWindow['status']];
+  $ctx = ['geo' => ['all_cc' => $allcc, 'cc_to_kadam_id' => $cc2rid], 'kadam' => ['today' => $kadamBy],
+          'mybid' => ['today' => $mbTodayBy, 'window' => $mbWindow['by']]];
   $extEntries = b2_extended_entries($db, $campaignId);
   $activeRids = b2_extended_active([$campaignId => $extEntries], $campaignId);
+  if (!$extEntries && $degraded) {
+    foreach ($overrides as $cc => $ov) {
+      if (!in_array((string)($ov['state'] ?? 'OFF'), ['ON','LIMIT'], true)) continue;
+      $rid = (int)($cc2rid[strtoupper($cc)] ?? 0);
+      if ($rid > 0) $activeRids[$rid] = true;
+    }
+  }
   $dec = b2_algo($ctx, $settings, $overrides, $activeRids);
   $rows = $dec['rows'];
 
@@ -422,6 +471,7 @@ try {
 </div>
 <?php if ($msg !== ''): ?><div class="alert alert-success"><?=h($msg)?></div><?php endif; ?>
 <?php if ($err !== ''): ?><div class="alert alert-danger"><?=h($err)?></div><?php endif; ?>
+<?php if ($degraded): ?><div class="alert alert-warning" id="degraded-banner">Kadam API недоступен — показаны локальные данные из <code>clicks</code>. Статус гео — из базы сайта.</div><?php endif; ?>
 
 <div class="card mb-3">
   <div class="card-header">Управление гео — новый принцип</div>
