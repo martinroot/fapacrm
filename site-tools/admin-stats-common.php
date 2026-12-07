@@ -50,22 +50,57 @@ function stats_rows(mysqli $db, string $from, string $to, string $mode): array
   $rows = [];
   while ($r = $res->fetch_assoc()) $rows[] = $r;
   $st->close();
+  $money = stats_money_rows($db, $from, $to, $mode);
+  foreach ($rows as &$r) {
+    $m = $money[(string)($r['label'] ?? '')] ?? ['spend'=>0.0, 'revenue'=>0.0];
+    $r['spend'] = $m['spend'];
+    $r['revenue'] = $m['revenue'];
+  }
+  unset($r);
   return $rows;
+}
+
+function stats_money_rows(mysqli $db, string $from, string $to, string $mode): array
+{
+  if ($mode === 'day') $label = 'DATE(ts)';
+  elseif ($mode === 'country') $label = "COALESCE(NULLIF(UPPER(TRIM(country)),''),'ZZ')";
+  else return [];
+  $sql = "SELECT {$label} AS label,
+                 SUM(COALESCE(cost,0)) AS spend,
+                 SUM(COALESCE(revenue,0)) AS revenue
+          FROM clicks
+          WHERE ts >= ? AND ts < DATE_ADD(?, INTERVAL 1 DAY)
+            AND COALESCE(campaign_id,'') <> '1'
+          GROUP BY {$label}";
+  $st = $db->prepare($sql);
+  if (!$st) return [];
+  $st->bind_param('ss', $from, $to); $st->execute();
+  $res = $st->get_result(); $out = [];
+  while ($r = $res->fetch_assoc()) {
+    $out[(string)$r['label']] = ['spend'=>(float)($r['spend'] ?? 0), 'revenue'=>(float)($r['revenue'] ?? 0)];
+  }
+  $st->close();
+  return $out;
 }
 
 function stats_totals(array $rows): array
 {
   $visitors = $views = $videos = $jsHits = 0;
+  $spend = $revenue = 0.0;
   foreach ($rows as $r) {
     $visitors += (int)($r['visitors'] ?? 0);
     $views += (int)($r['views'] ?? 0);
     $videos += (int)($r['videos'] ?? 0);
     $jsHits += (int)($r['js_hits'] ?? 0);
+    $spend += (float)($r['spend'] ?? 0);
+    $revenue += (float)($r['revenue'] ?? 0);
   }
   return [
     'visitors' => $visitors,
     'views' => $views,
     'videos' => $videos,
+    'spend' => $spend,
+    'revenue' => $revenue,
     'depth' => $visitors > 0 ? round($views / $visitors, 2) : 0,
     'js_pct' => $visitors > 0 ? round(100.0 * $jsHits / $visitors, 1) : 0,
   ];
@@ -91,6 +126,8 @@ function stats_render(string $title, string $pageKey, string $labelTitle, array 
     <div class="col-6 col-md-2"><div class="card"><div class="card-body py-2"><div class="small text-muted">Посетители</div><div class="h6 mb-0"><?=number_format($t['visitors'])?></div></div></div></div>
     <div class="col-6 col-md-2"><div class="card"><div class="card-body py-2"><div class="small text-muted">Просмотры</div><div class="h6 mb-0"><?=number_format($t['views'])?></div></div></div></div>
     <div class="col-6 col-md-2"><div class="card"><div class="card-body py-2"><div class="small text-muted">Видео</div><div class="h6 mb-0"><?=number_format($t['videos'])?></div></div></div></div>
+    <div class="col-6 col-md-2"><div class="card"><div class="card-body py-2"><div class="small text-muted">Расход</div><div class="h6 mb-0">$<?=number_format((float)$t['spend'], 2)?></div></div></div></div>
+    <div class="col-6 col-md-2"><div class="card"><div class="card-body py-2"><div class="small text-muted">Доход</div><div class="h6 mb-0">$<?=number_format((float)$t['revenue'], 2)?></div></div></div></div>
     <div class="col-6 col-md-2"><div class="card"><div class="card-body py-2"><div class="small text-muted">Глубина</div><div class="h6 mb-0"><?=number_format((float)$t['depth'], 2)?></div></div></div></div>
     <div class="col-6 col-md-2"><div class="card"><div class="card-body py-2"><div class="small text-muted">JS</div><div class="h6 mb-0"><?=number_format((float)$t['js_pct'], 1)?>%</div></div></div></div>
   </div>
@@ -101,11 +138,11 @@ function stats_render(string $title, string $pageKey, string $labelTitle, array 
     <table class="table table-sm table-striped align-middle">
       <thead><tr>
         <th><?=h($labelTitle)?></th><th class="text-end">Посетители</th><th class="text-end">Просмотры</th>
-        <th class="text-end">Видео</th><th class="text-end">Глубина</th><th class="text-end">JS</th>
+        <th class="text-end">Видео</th><th class="text-end">Расход</th><th class="text-end">Доход</th><th class="text-end">Глубина</th><th class="text-end">JS</th>
       </tr></thead>
       <tbody>
       <?php if (!$rows): ?>
-        <tr><td colspan="6" class="text-center text-muted">Нет данных за период.</td></tr>
+        <tr><td colspan="8" class="text-center text-muted">Нет данных за период.</td></tr>
       <?php else: ?>
         <?php foreach ($rows as $r): ?>
           <tr>
@@ -113,6 +150,8 @@ function stats_render(string $title, string $pageKey, string $labelTitle, array 
             <td class="text-end"><?=number_format((int)($r['visitors'] ?? 0))?></td>
             <td class="text-end"><?=number_format((int)($r['views'] ?? 0))?></td>
             <td class="text-end"><?=number_format((int)($r['videos'] ?? 0))?></td>
+            <td class="text-end">$<?=number_format((float)($r['spend'] ?? 0), 2)?></td>
+            <td class="text-end">$<?=number_format((float)($r['revenue'] ?? 0), 2)?></td>
             <td class="text-end"><?=number_format((float)($r['depth'] ?? 0), 2)?></td>
             <td class="text-end"><?=number_format((float)($r['js_pct'] ?? 0), 1)?>%</td>
           </tr>
