@@ -10,13 +10,15 @@ function kgc_mode(string $mode): string
 function kgc_decide(string $mode, bool $active, int $clicks, float $spend, float $revenue, ?float $clickLimit): array
 {
   $mode = kgc_mode($mode);
-  if ($mode === 'OFF') return ['status'=>'OFF', 'reason'=>'mode_off'];
-  if (!$active) return ['status'=>'OFF', 'reason'=>'kadam_inactive'];
-  if ($mode === 'ON') return ['status'=>'ON', 'reason'=>'ok'];
-  if ($clickLimit !== null && $clickLimit > 0 && $clicks >= $clickLimit && ($revenue - $spend) < 0) {
-    return ['status'=>'OFF', 'reason'=>'negative'];
+  $effective = $mode;
+  $overLimit = $clickLimit !== null && $clickLimit > 0 && $clicks >= $clickLimit;
+  if ($overLimit && $mode !== 'OFF') $effective = 'LIMIT';
+  if ($mode === 'OFF') return ['status'=>'OFF', 'reason'=>'mode_off', 'effective_mode'=>$effective];
+  if (!$active) return ['status'=>'OFF', 'reason'=>'kadam_inactive', 'effective_mode'=>$effective];
+  if ($overLimit && ($revenue - $spend) < 0) {
+    return ['status'=>'OFF', 'reason'=>($mode === 'ON' ? 'limit_negative' : 'negative'), 'effective_mode'=>$effective];
   }
-  return ['status'=>'ON', 'reason'=>'ok'];
+  return ['status'=>'ON', 'reason'=>'ok', 'effective_mode'=>$effective];
 }
 
 function kgc_off_payload(int $campaignId, array $rids): array

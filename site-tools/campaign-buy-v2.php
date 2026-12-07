@@ -311,7 +311,7 @@ function b2_algo(array $ctx, array $s, array $overrides = [], array $activeRids 
       'cc'=>$cc, 'clicks'=>$clicks, 'spend'=>$spend, 'rev'=>$rev,
       'impr'=>$impr, 'roi'=>$roi, 'rev14'=>$rev14, 'impr14'=>$impr14,
       'ecpm14'=>$eCPM14, 'epu'=>$epu, 'bid'=>$bid, 'limit'=>$clickLimit,
-      'mode'=>kgc_mode($mode), 'kadam_active'=>$kadamActive,
+      'mode'=>kgc_mode($mode), 'effective_mode'=>$decision['effective_mode'], 'kadam_active'=>$kadamActive,
       'status'=>$status, 'reason'=>$decision['reason'],
     ];
   }
@@ -573,7 +573,7 @@ try {
         <td class="text-center">
           <select class="form-select form-select-sm" name="geo_state[<?=h($ccKey)?>]" aria-label="Режим <?=h($ccKey)?>">
             <?php foreach (['OFF','LIMIT','ON'] as $m): ?>
-              <option value="<?=$m?>" <?=(($r['mode'] ?? 'OFF') === $m ? 'selected' : '')?>><?=$m?></option>
+              <option value="<?=$m?>" <?=(($r['effective_mode'] ?? $r['mode'] ?? 'OFF') === $m ? 'selected' : '')?>><?=$m?></option>
             <?php endforeach; ?>
           </select>
         </td>

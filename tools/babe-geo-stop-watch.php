@@ -111,7 +111,7 @@ if ($q) while ($r = $q->fetch_assoc()) {
   $decision = kgc_decide((string)$r['state'], $active, (int)$m['clicks'], (float)$m['spend'], $rev,
     ($r['spend_limit'] === null ? null : (float)$r['spend_limit']));
   if (!$active) { $alreadyOff++; continue; }
-  if ($decision['status'] === 'OFF' && $decision['reason'] === 'negative') {
+  if ($decision['status'] === 'OFF' && in_array($decision['reason'], ['negative','limit_negative'], true)) {
     $targets[] = ['cc'=>$cc, 'rid'=>$rid, 'clicks'=>(int)$m['clicks'], 'spend'=>(float)$m['spend'],
                   'revenue'=>$rev, 'reason'=>$decision['reason']];
   }
