@@ -111,9 +111,9 @@ if ($q) while ($r = $q->fetch_assoc()) {
   $decision = kgc_decide((string)$r['state'], $active, (int)$m['clicks'], (float)$m['spend'], $rev,
     ($r['spend_limit'] === null ? null : (float)$r['spend_limit']));
   if (!$active) { $alreadyOff++; continue; }
-  if ($decision['status'] === 'OFF' && in_array($decision['reason'], ['negative','limit_negative'], true)) {
+  if ($decision['status'] === 'LIMIT') {
     $targets[] = ['cc'=>$cc, 'rid'=>$rid, 'clicks'=>(int)$m['clicks'], 'spend'=>(float)$m['spend'],
-                  'revenue'=>$rev, 'reason'=>$decision['reason']];
+                  'revenue'=>$rev, 'reason'=>'limit_reached', 'set_state'=>false];
   }
 }
 $summary = sprintf('day=%s checked=%d stop=%s already_off=%d', $day,
@@ -127,8 +127,10 @@ foreach ($targets as $t) {
   if ($rid <= 0) continue;
   $r = bsw_http('/stats/extended/bids', 'PUT', kgc_off_payload($campaignId, [$rid]), $token);
   if ($r['http'] < 200 || $r['http'] >= 300) { $ok = false; continue; }
-  $st = $db->prepare("UPDATE site_buy_geo_overrides SET state='OFF' WHERE cc=?");
-  $st->bind_param('s', $t['cc']); $st->execute(); $st->close();
+  if (!empty($t['set_state'])) {
+    $st = $db->prepare("UPDATE site_buy_geo_overrides SET state='OFF' WHERE cc=?");
+    $st->bind_param('s', $t['cc']); $st->execute(); $st->close();
+  }
 }
 bsw_log($db, $summary . ' apply=' . ($ok ? 'ok' : 'fail'), $ok);
 echo json_encode(['ok'=>$ok,'mode'=>'apply','stop'=>$targets,'summary'=>$summary], JSON_UNESCAPED_UNICODE);

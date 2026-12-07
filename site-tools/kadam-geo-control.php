@@ -14,10 +14,8 @@ function kgc_decide(string $mode, bool $active, int $clicks, float $spend, float
   $overLimit = $clickLimit !== null && $clickLimit > 0 && $clicks >= $clickLimit;
   if ($overLimit && $mode !== 'OFF') $effective = 'LIMIT';
   if ($mode === 'OFF') return ['status'=>'OFF', 'reason'=>'mode_off', 'effective_mode'=>$effective];
+  if ($overLimit) return ['status'=>'LIMIT', 'reason'=>'limit_reached', 'effective_mode'=>'LIMIT'];
   if (!$active) return ['status'=>'OFF', 'reason'=>'kadam_inactive', 'effective_mode'=>$effective];
-  if ($overLimit && ($revenue - $spend) < 0) {
-    return ['status'=>'OFF', 'reason'=>($mode === 'ON' ? 'limit_negative' : 'negative'), 'effective_mode'=>$effective];
-  }
   return ['status'=>'ON', 'reason'=>'ok', 'effective_mode'=>$effective];
 }
 

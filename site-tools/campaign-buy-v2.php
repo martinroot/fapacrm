@@ -315,7 +315,7 @@ function b2_algo(array $ctx, array $s, array $overrides = [], array $activeRids 
       'status'=>$status, 'reason'=>$decision['reason'],
     ];
   }
-  usort($rows, fn($a, $b) => $b['spend'] <=> $a['spend']);
+  usort($rows, fn($a, $b) => $b['clicks'] <=> $a['clicks']);
   return ['rows' => $rows, 'countryTarget' => $ct, 'freq' => $freq];
 }
 
@@ -554,7 +554,7 @@ try {
       <?php
         $mode = kgc_mode((string)($r['mode'] ?? 'OFF'));
         $st = (string)$r['status'];
-        $rowClass = ($mode === 'ON' && $st === 'ON') ? 'row-active table-success' : 'table-danger';
+        $rowClass = ($st === 'LIMIT') ? 'table-warning' : (($mode === 'ON' && $st === 'ON') ? 'row-active table-success' : 'table-danger');
       ?>
       <tr class="<?=$rowClass?>">
         <td><?=h($ccKey)?></td>
@@ -580,7 +580,7 @@ try {
         <td class="text-center">
           <?php $st = (string)$r['status']; ?>
           <?php $title = $st . ' / ' . (string)($r['reason'] ?? '') . ' / ' . (!empty($r['kadam_active']) ? 'Kadam active' : 'Kadam off'); ?>
-          <span class="badge <?=($st === 'ON' ? 'bg-success' : ($st === 'OFF' ? 'bg-danger' : 'bg-secondary'))?>" title="<?=h($title)?>"><?=h($st)?></span>
+          <span class="badge <?=($st === 'ON' ? 'bg-success' : ($st === 'LIMIT' ? 'bg-warning text-dark' : 'bg-danger'))?>" title="<?=h($title)?>"><?=h($st)?></span>
         </td>
       </tr>
     <?php endforeach; ?>
