@@ -288,7 +288,6 @@ function b2_algo(array $ctx, array $s, array $overrides = [], array $activeRids 
     $impr = (int)($mT[$cc]['impr'] ?? 0);
     $rev14 = (float)($m14[$cc]['rev'] ?? 0);
     $impr14 = (int)($m14[$cc]['impr'] ?? 0);
-    $roi = $spend > 0 ? (($rev - $spend) / $spend * 100.0) : null;
     $eCPM14 = $impr14 > 0 ? ($rev14 / $impr14 * 1000.0) : 0.0;
     $epu = $impr14 > 0 ? ($rev14 / $impr14 * $freq) : 0.0;
     $bid = $epu * $valueShare * $safePad;
@@ -301,6 +300,10 @@ function b2_algo(array $ctx, array $s, array $overrides = [], array $activeRids 
     if (isset($ov['bid']) && $ov['bid'] !== null) {
       $bid = (float)number_format((float)$ov['bid'], 6, '.', '');
     }
+    // Kadam often reports a $0.01 floor per country; show and rank profit by clicks * effective CPC.
+    $spendCpc = $clicks * $bid;
+    $roiKadam = $spend > 0 ? (($rev - $spend) / $spend * 100.0) : null;
+    $roi = $spendCpc > 0 ? (($rev - $spendCpc) / $spendCpc * 100.0) : null;
     $mode = (string)($ov['state'] ?? 'OFF');
     $rid = (int)($ctx['geo']['cc_to_kadam_id'][$cc] ?? 0);
     $kadamActive = $rid > 0 && isset($activeRids[$rid]);
@@ -308,8 +311,8 @@ function b2_algo(array $ctx, array $s, array $overrides = [], array $activeRids 
     $status = $decision['status'];
     if ($status === 'ON' && $rid > 0) $ct[$rid] = ['bid' => $bid, 'leadCost' => 0.01];
     $rows[] = [
-      'cc'=>$cc, 'clicks'=>$clicks, 'spend'=>$spend, 'rev'=>$rev,
-      'impr'=>$impr, 'roi'=>$roi, 'rev14'=>$rev14, 'impr14'=>$impr14,
+      'cc'=>$cc, 'clicks'=>$clicks, 'spend'=>$spend, 'spend_cpc'=>$spendCpc, 'rev'=>$rev,
+      'impr'=>$impr, 'roi'=>$roi, 'roi_kadam'=>$roiKadam, 'rev14'=>$rev14, 'impr14'=>$impr14,
       'ecpm14'=>$eCPM14, 'epu'=>$epu, 'bid'=>$bid, 'limit'=>$clickLimit,
       'mode'=>kgc_mode($mode), 'effective_mode'=>$decision['effective_mode'], 'kadam_active'=>$kadamActive,
       'status'=>$status, 'reason'=>$decision['reason'],
@@ -547,7 +550,7 @@ try {
       .compact-buy-table th, .compact-buy-table td { padding: 2px 4px !important; font-size: 12px; vertical-align: middle; }
       .compact-buy-table .form-control, .compact-buy-table .form-select { height: 24px !important; padding: 0 4px !important; font-size: 12px !important; }
     </style>
-    <thead><tr><th>CC</th><th class="text-end">Клики сегодня</th><th class="text-end">Расход Kadam</th><th class="text-end">Доход MyBid</th><th class="text-end">ROI</th><th class="text-end">Лимит кликов</th><th class="text-end">Bid</th><th class="text-center">Режим</th><th class="text-center">Статус сегодня</th></tr></thead>
+    <thead><tr><th>CC</th><th class="text-end">Клики сегодня</th><th class="text-end">Расход Kadam</th><th class="text-end">Расход CPC</th><th class="text-end">Доход MyBid</th><th class="text-end">ROI CPC</th><th class="text-end">Лимит кликов</th><th class="text-end">Bid</th><th class="text-center">Режим</th><th class="text-center">Статус сегодня</th></tr></thead>
     <tbody>
     <?php foreach ($rows as $r): ?>
       <?php $ccKey = (string)$r['cc']; ?>
@@ -560,8 +563,9 @@ try {
         <td><?=h($ccKey)?></td>
         <td class="text-end"><?=number_format((int)$r['clicks'])?></td>
         <td class="text-end"><?=number_format((float)$r['spend'], 4)?></td>
+        <td class="text-end"><?=number_format((float)($r['spend_cpc'] ?? 0), 4)?></td>
         <td class="text-end"><?=number_format((float)$r['rev'], 6)?></td>
-        <td class="text-end"><?=($r['roi'] === null ? '-' : number_format((float)$r['roi'], 1) . '%')?></td>
+        <td class="text-end" title="<?=($r['roi_kadam'] === null ? 'Kadam ROI: -' : 'Kadam ROI: ' . number_format((float)$r['roi_kadam'], 1) . '%')?>"><?=($r['roi'] === null ? '-' : number_format((float)$r['roi'], 1) . '%')?></td>
         <td class="text-end" style="width:92px;">
           <input class="form-control form-control-sm text-end" type="number" step="1" min="0" placeholder="∞"
                  name="geo_limit[<?=h($ccKey)?>]" value="<?=($r['limit'] === null ? '' : number_format((float)$r['limit'], 0, '.', ''))?>">
