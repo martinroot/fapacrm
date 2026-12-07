@@ -398,7 +398,7 @@ try {
   $rows = $dec['rows'];
 
   $activeCc = array_values(array_filter(array_map(
-    fn($r) => $r['status'] === 'ON' ? (string)$r['cc'] : null,
+    fn($r) => ($r['status'] === 'ON' && ($r['mode'] ?? 'OFF') === 'ON') ? (string)$r['cc'] : null,
     $rows
   )));
 
@@ -487,6 +487,10 @@ try {
   <button class="btn btn-sm btn-outline-primary" type="submit">Сохранить лимит / Bid по гео</button>
   <span class="small text-muted ms-2">Лимит — клики за сегодня по гео; пусто = без лимита. Bid здесь переопределяет ставку для отображения статуса. Kadam API не вызывается.</span>
 </form>
+<div class="alert alert-success py-2 small mb-2">
+  <b>Активные гео (<?=count($activeCc)?>):</b>
+  <?=h($activeCc ? implode(', ', $activeCc) : 'нет')?>
+</div>
 <div class="table-responsive mb-4 compact-buy-table">
   <table class="table table-sm table-striped mb-0">
     <style>
@@ -497,7 +501,12 @@ try {
     <tbody>
     <?php foreach ($rows as $r): ?>
       <?php $ccKey = (string)$r['cc']; ?>
-      <tr class="<?=($r['status'] === 'ON' ? 'table-success' : ($r['status'] === 'OFF' ? 'table-danger' : ''))?>">
+      <?php
+        $mode = kgc_mode((string)($r['mode'] ?? 'OFF'));
+        $st = (string)$r['status'];
+        $rowClass = ($mode === 'ON' && $st === 'ON') ? 'row-active table-success' : 'table-danger';
+      ?>
+      <tr class="<?=$rowClass?>">
         <td><?=h($ccKey)?></td>
         <td class="text-end"><?=number_format((int)$r['clicks'])?></td>
         <td class="text-end"><?=number_format((float)$r['spend'], 4)?></td>
