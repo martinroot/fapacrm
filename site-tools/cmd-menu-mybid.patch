@@ -1,0 +1,16 @@
+# Site admin menu patch — MyBid stats
+
+Apply to `/var/www/<site>/cmd/menu.php` (site-owned admin).
+
+```diff
+@@ $pages
+   'finance_daily'   => __DIR__ . '/pages/finance_daily.php',
++  'mybid_stats'     => __DIR__ . '/pages/mybid_stats.php',
+@@ $navGroups
++            'MyBid' => [
++              'mybid_stats'     => '📊 MyBid — сегодня',
++            ],
+```
+
+Deploy page source: `site-tools/admin-mybid-stats.php` → `cmd/pages/mybid_stats.php`.
+The page reads MyBid MCP through `site-tools/MyBidMcpSite.php`; the token stays in its protected file and is never shown.

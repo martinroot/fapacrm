@@ -33,23 +33,11 @@ final class MyBidMcpSite
     return $n;
   }
 
-  public static function range(int $tagId, string $from, string $to, array $dims = ['country'], bool $fresh = false): array
+  private static function request(string $tool, array $arguments): array
   {
-    self::days($from, $to);
-    $key = md5($tagId . '|' . $from . '|' . $to . '|' . implode(',', $dims));
-    $file = self::CACHE_DIR . '/mybid_site_' . $key . '.json';
-    if (!$fresh && is_file($file) && time() - (int)filemtime($file) < 300) {
-      $c = json_decode((string)file_get_contents($file), true);
-      if (is_array($c)) { $c['cached'] = true; $c['fetched_at'] = gmdate(DATE_ATOM, (int)filemtime($file)); return $c; }
-    }
     $payload = [
       'jsonrpc' => '2.0', 'id' => random_int(1, 1000000), 'method' => 'tools/call',
-      'params' => ['name' => 'run_report', 'arguments' => (object)[
-        'date_from' => $from, 'date_to' => $to,
-        'metrics' => ['money', 'impressions', 'clicks'],
-        'filters' => ['tag_id' => [(string)$tagId]],
-        'dimensions' => $dims, 'limit' => 300,
-      ]],
+      'params' => ['name' => $tool, 'arguments' => (object)$arguments],
     ];
     $ch = curl_init(self::MCP);
     curl_setopt_array($ch, [
@@ -67,6 +55,41 @@ final class MyBidMcpSite
       $res = json_decode((string)$j['result']['content'][0]['text'], true);
     }
     if (!is_array($res)) throw new RuntimeException('MyBid MCP bad payload');
+    return $res;
+  }
+
+  public static function tags(bool $fresh = false): array
+  {
+    $file = self::CACHE_DIR . '/mybid_site_tags.json';
+    if (!$fresh && is_file($file) && time() - (int)filemtime($file) < 300) {
+      $c = json_decode((string)file_get_contents($file), true);
+      if (is_array($c)) { $c['cached'] = true; return $c; }
+    }
+    $res = self::request('list_tags', []);
+    $tags = is_array($res['tags'] ?? null) ? $res['tags'] : [];
+    $out = ['tags' => $tags, 'count' => (int)($res['count'] ?? count($tags)),
+            'cached' => false, 'fetched_at' => gmdate(DATE_ATOM)];
+    if (!is_dir(self::CACHE_DIR)) @mkdir(self::CACHE_DIR, 0770, true);
+    @file_put_contents($file, json_encode($out, JSON_UNESCAPED_UNICODE), LOCK_EX);
+    @chmod($file, 0660);
+    return $out;
+  }
+
+  public static function range(int $tagId, string $from, string $to, array $dims = ['country'], bool $fresh = false): array
+  {
+    self::days($from, $to);
+    $key = md5($tagId . '|' . $from . '|' . $to . '|' . implode(',', $dims));
+    $file = self::CACHE_DIR . '/mybid_site_' . $key . '.json';
+    if (!$fresh && is_file($file) && time() - (int)filemtime($file) < 300) {
+      $c = json_decode((string)file_get_contents($file), true);
+      if (is_array($c)) { $c['cached'] = true; $c['fetched_at'] = gmdate(DATE_ATOM, (int)filemtime($file)); return $c; }
+    }
+    $res = self::request('run_report', [
+      'date_from' => $from, 'date_to' => $to,
+      'metrics' => ['money', 'impressions', 'clicks', 'ctr', 'cpm', 'cpc'],
+      'filters' => ['tag_id' => [(string)$tagId]],
+      'dimensions' => $dims, 'limit' => 300,
+    ]);
     $out = ['rows' => $res['rows'] ?? [], 'totals' => $res['totals'] ?? null,
             'row_count' => (int)($res['row_count'] ?? 0), 'truncated' => !empty($res['truncated']),
             'cached' => false, 'fetched_at' => gmdate(DATE_ATOM)];
