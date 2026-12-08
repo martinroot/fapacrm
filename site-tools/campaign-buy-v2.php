@@ -6,6 +6,9 @@ require_once __DIR__ . '/../site-tools/kadam-write-lock.php';
 require_once __DIR__ . '/../../site-tools/MyBidMcpSite.php';
 require_once __DIR__ . '/../site-tools/kadam-bid-payload.php';
 require_once __DIR__ . '/../site-tools/kadam-geo-control.php';
+$roiColorPath = __DIR__ . '/roi-color.php';
+if (!file_exists($roiColorPath)) $roiColorPath = __DIR__ . '/../../site-tools/roi-color.php';
+require_once $roiColorPath;
 
 const B2_ALGO = 'site_buy_v2_kadam_v1_mybid_mcp_v1';
 const B2_KADAM = 'https://partners.kadam.net/api/v1';
@@ -565,7 +568,7 @@ try {
         <td class="text-end"><?=number_format((float)$r['spend'], 4)?></td>
         <td class="text-end"><?=number_format((float)($r['spend_cpc'] ?? 0), 4)?></td>
         <td class="text-end"><?=number_format((float)$r['rev'], 6)?></td>
-        <td class="text-end" title="<?=($r['roi_kadam'] === null ? 'Kadam ROI: -' : 'Kadam ROI: ' . number_format((float)$r['roi_kadam'], 1) . '%')?>"><?=($r['roi'] === null ? '-' : number_format((float)$r['roi'], 1) . '%')?></td>
+        <td class="text-end" style="background-color:<?=h(b2_roi_color(isset($r['roi']) ? (float)$r['roi'] : null))?>;<?=($r['roi_kadam'] === null ? '' : ' cursor:help;')?>" title="<?=($r['roi_kadam'] === null ? 'Kadam ROI: -' : 'Kadam ROI: ' . number_format((float)$r['roi_kadam'], 1) . '%')?>"><?=($r['roi'] === null ? '-' : number_format((float)$r['roi'], 1) . '%')?></td>
         <td class="text-end" style="width:92px;">
           <input class="form-control form-control-sm text-end" type="number" step="1" min="0" placeholder="∞"
                  name="geo_limit[<?=h($ccKey)?>]" value="<?=($r['limit'] === null ? '' : number_format((float)$r['limit'], 0, '.', ''))?>">
