@@ -548,7 +548,7 @@ try {
   <?=h($activeCc ? implode(', ', $activeCc) : 'нет')?>
 </div>
 <div class="table-responsive mb-4 compact-buy-table">
-  <table class="table table-sm table-striped mb-0">
+  <table class="table table-sm mb-0">
     <style>
       .compact-buy-table th, .compact-buy-table td { padding: 2px 4px !important; font-size: 12px; vertical-align: middle; }
       .compact-buy-table .form-control, .compact-buy-table .form-select { height: 24px !important; padding: 0 4px !important; font-size: 12px !important; }
@@ -560,15 +560,15 @@ try {
       <?php
         $mode = kgc_mode((string)($r['mode'] ?? 'OFF'));
         $st = (string)$r['status'];
-        $rowClass = ($st === 'LIMIT') ? 'table-warning' : (($mode === 'ON' && $st === 'ON') ? 'row-active table-success' : 'table-danger');
+        $roiTint = b2_roi_color(isset($r['roi']) ? (float)$r['roi'] : null);
       ?>
-      <tr class="<?=$rowClass?>">
+      <tr style="--bs-table-bg:<?=h($roiTint)?>; --bs-table-hover-bg:<?=h($roiTint)?>;">
         <td><?=h($ccKey)?></td>
         <td class="text-end"><?=number_format((int)$r['clicks'])?></td>
         <td class="text-end"><?=number_format((float)$r['spend'], 4)?></td>
         <td class="text-end"><?=number_format((float)($r['spend_cpc'] ?? 0), 4)?></td>
         <td class="text-end"><?=number_format((float)$r['rev'], 6)?></td>
-        <td class="text-end" style="background-color:<?=h(b2_roi_color(isset($r['roi']) ? (float)$r['roi'] : null))?>;<?=($r['roi_kadam'] === null ? '' : ' cursor:help;')?>" title="<?=($r['roi_kadam'] === null ? 'Kadam ROI: -' : 'Kadam ROI: ' . number_format((float)$r['roi_kadam'], 1) . '%')?>"><?=($r['roi'] === null ? '-' : number_format((float)$r['roi'], 1) . '%')?></td>
+        <td class="text-end" title="<?=($r['roi_kadam'] === null ? 'Kadam ROI: -' : 'Kadam ROI: ' . number_format((float)$r['roi_kadam'], 1) . '%')?>"><?=($r['roi'] === null ? '-' : number_format((float)$r['roi'], 1) . '%')?></td>
         <td class="text-end" style="width:92px;">
           <input class="form-control form-control-sm text-end" type="number" step="1" min="0" placeholder="∞"
                  name="geo_limit[<?=h($ccKey)?>]" value="<?=($r['limit'] === null ? '' : number_format((float)$r['limit'], 0, '.', ''))?>">
@@ -584,7 +584,7 @@ try {
             <?php endforeach; ?>
           </select>
         </td>
-        <td class="text-center">
+        <td class="text-center" style="--bs-table-bg:<?=h(b2_status_bg($st))?>; --bs-table-hover-bg:<?=h(b2_status_bg($st))?>;">
           <?php $st = (string)$r['status']; ?>
           <?php $title = $st . ' / ' . (string)($r['reason'] ?? '') . ' / ' . (!empty($r['kadam_active']) ? 'Kadam active' : 'Kadam off'); ?>
           <span class="badge <?=($st === 'ON' ? 'bg-success' : ($st === 'LIMIT' ? 'bg-warning text-dark' : 'bg-danger'))?>" title="<?=h($title)?>"><?=h($st)?></span>

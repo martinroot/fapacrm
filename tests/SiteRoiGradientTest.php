@@ -14,4 +14,8 @@ srg_assert(b2_roi_color(null) === '#ffffff', 'null is white');
 $s = file_get_contents(__DIR__ . '/../site-tools/campaign-buy-v2.php');
 srg_assert(str_contains($s, "roi-color.php"), 'campaign page loads roi helper');
 srg_assert(str_contains($s, 'b2_roi_color('), 'campaign page colors ROI');
+srg_assert(str_contains($s, '$roiTint = b2_roi_color('), 'whole row tinted by ROI');
+srg_assert(str_contains($s, '--bs-table-bg:<?=h($roiTint)?>'), 'row uses ROI background variable');
+srg_assert(str_contains($s, '<div class="table-responsive mb-4 compact-buy-table">' . "\n" . '  <table class="table table-sm mb-0">'), 'striped rows removed so ROI tint is visible');
+srg_assert(str_contains($s, 'b2_status_bg('), 'status column keeps its own coloring');
 echo "PASS SiteRoiGradient\n";
