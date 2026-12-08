@@ -72,6 +72,16 @@ ec64228  feat: MyBid today stats with site and format breakdown
 22fc8c3  feat: add MyBid Web Push service worker
 ```
 
+## Финансы в центральной CRM (`pornfluxx.ru/fapacrm/menu.php?page=finance`)
+
+- Причина пустой сводки: `/etc/cron.d/fapacrm-runner` отсутствует, `crm_finance_ticks` пуст с 2026-12-04, `crm_finance_daily` с 2026-12-05.
+- По прямому решению Мартина cron не трогался; вместо этого добавлен live-fallback.
+- `pages/finance.php` теперь при отсутствии центральных данных читает расход из `clicks.cost` БД сайтов и доход из MyBid MCP (`accountRange` с `tag_id`/`tag_name`), мапит домен→tag_id через `MyBidMcp::tagId()`.
+- Fallback помечается баннером `finance_live_site_totals used`; управление РК не менялось.
+- Заодно исправлен невалидный `DateTimeZone('UTC+03:00')` → `'+03:00'` при явной дате `d`.
+- Проверка рендера: `fatal=no`, баннер есть, по babe видны `rev=0.060494`, `spend=0.1205`.
+- Бэкап: `/root/backup-crm-finance-20261208T155623Z.php`.
+
 ## Открытые вопросы
 
 - Починить `stats_countries` через MyBid MCP по странам.

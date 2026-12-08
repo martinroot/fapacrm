@@ -20,6 +20,7 @@ declare(strict_types=1);
  *   csrf_check(), db_connect(), db_all(), req_str(), req_int(), h()
  */
 require_once __DIR__ . '/../lib/BuyDataSnapshot.php';
+require_once __DIR__ . '/../lib/connectors/MyBidMcp.php';
 
 csrf_check();
 $db = db_connect();
@@ -28,7 +29,7 @@ $window = BuyDataSnapshot::windowForDays(1, 'UTC+03:00');
 $day = $window['from'];
 $requestedDay = req_str('d', $day);
 if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $requestedDay)) {
-  $selectedDate = DateTimeImmutable::createFromFormat('!Y-m-d', $requestedDay, new DateTimeZone('UTC+03:00'));
+  $selectedDate = DateTimeImmutable::createFromFormat('!Y-m-d', $requestedDay, new DateTimeZone('+03:00'));
   if ($selectedDate !== false && $selectedDate->format('Y-m-d') === $requestedDay) {
     $window = BuyDataSnapshot::windowForDays(1, 'UTC+03:00', $selectedDate);
     $day = $window['from'];
@@ -223,6 +224,52 @@ foreach ($dom_db as $dom => $dbn) {
     $parts[] = "SELECT $q AS dom, ts, ip, COALESCE(NULLIF(c4,'')+0, cost, 0) AS cpc
                   FROM `$d`.clicks WHERE ts >= CURDATE() AND campaign_id <> '1'";
 }
+
+/** Live read-through for spend/revenue when the central finance cron is not writing. */
+function finance_live_site_totals(mysqli $db, array $dom_db, string $day): array
+{
+  $out = [];
+  foreach ($dom_db as $dom => $dbn) {
+    $d = str_replace('`', '', $dbn);
+    $st = $db->prepare("SELECT SUM(COALESCE(cost,0)) sp, SUM(COALESCE(revenue,0)) rv, COUNT(*) n
+                        FROM `$d`.clicks
+                        WHERE ts>=? AND ts<DATE_ADD(?, INTERVAL 1 DAY)
+                          AND COALESCE(campaign_id,'')<>'1'");
+    if (!$st) continue;
+    $st->bind_param('ss', $day, $day);
+    if ($st->execute()) {
+      $res = $st->get_result();
+      $x = $res ? $res->fetch_assoc() : null;
+      $out[$dom] = [
+        'spend' => (float)($x['sp'] ?? 0),
+        'revenue' => (float)($x['rv'] ?? 0),
+        'clicks' => (int)($x['n'] ?? 0),
+      ];
+    }
+    $st->close();
+  }
+  if (MyBidMcp::available()) {
+    try {
+      $mb = MyBidMcp::accountRange($day, $day, ['tag_id', 'tag_name']);
+      $byId = []; $byName = [];
+      foreach ((array)($mb['rows'] ?? []) as $r) {
+        $tid = (int)($r['tag_id'] ?? 0);
+        $nm = strtolower(trim((string)($r['tag_name'] ?? '')));
+        $money = (float)($r['money'] ?? 0);
+        if ($tid > 0) $byId[$tid] = ($byId[$tid] ?? 0.0) + $money;
+        if ($nm !== '') $byName[$nm] = ($byName[$nm] ?? 0.0) + $money;
+      }
+      foreach (array_keys($out) as $dom) {
+        $tid = MyBidMcp::tagId((string)$dom);
+        if ($tid && isset($byId[$tid])) $out[$dom]['revenue'] = $byId[$tid];
+        elseif (isset($byName[strtolower((string)$dom)])) $out[$dom]['revenue'] = $byName[strtolower((string)$dom)];
+      }
+    } catch (\Throwable $e) {
+      // keep local clicks.revenue fallback for this domain
+    }
+  }
+  return $out;
+}
 if ($parts) {
     $res = @$db->query("SELECT dom,
                                COUNT(DISTINCT CASE WHEN ts >= NOW() - INTERVAL 1 HOUR THEN ip END) h,
@@ -307,6 +354,41 @@ foreach ($rev_raw as $r) {
   $rev_by_domain_net[$did][$conn] = ($rev_by_domain_net[$did][$conn] ?? 0.0) + $amt;
 }
 foreach ($rev_by_domain_net as $did => $m) { arsort($m); $rev_main_net[$did] = (string)array_key_first($m); }
+
+/* ---------------- LIVE FALLBACK from site DBs + MyBid MCP ---------------- */
+$finance_live_totals = finance_live_site_totals($db, $dom_db, $day);
+$domainIdByName = [];
+foreach ($domains as $d) $domainIdByName[strtolower((string)$d['domain'])] = (int)$d['id'];
+$finance_live_used = false;
+foreach ($finance_live_totals as $dom => $v) {
+  $did = $domainIdByName[strtolower((string)$dom)] ?? 0;
+  if ($did <= 0) continue;
+  if (!isset($rev_by_domain[$did]) || $rev_by_domain[$did] <= 0.0) {
+    $rev_by_domain[$did] = (float)$v['revenue'];
+    $rev_main_net[$did] = 'mybid_mcp';
+    $finance_live_used = true;
+  }
+  if (!isset($cost_by_domain[$did]) || $cost_by_domain[$did] <= 0.0) {
+    $cost_by_domain[$did] = (float)$v['spend'];
+    $finance_live_used = true;
+  }
+}
+foreach ($campaigns as $c) {
+  $did = (int)$c['domain_id'];
+  $dom = strtolower((string)$c['domain_name']);
+  if (!isset($finance_live_totals[$dom])) continue;
+  $v = $finance_live_totals[$dom];
+  $k = $did . '|' . (string)$c['campaign_id'];
+  if (!isset($cost_by[$k]) || $cost_by[$k] <= 0.0) {
+    $cost_by[$k] = (float)$v['spend'];
+    $clicks_by[$k] = (int)$v['clicks'];
+    $cost_connector_by[$k] = 'site_clicks';
+    $finance_live_used = true;
+  }
+}
+if ($finance_live_used) {
+  echo '<div class="alert alert-warning py-2 small">finance_live_site_totals used: данные по расходу/доходу собраны напрямую из БД сайтов и MyBid MCP, потому что cron не запущен.</div>';
+}
 
 /* ---------------- METRIKA daily ---------------- */
 $metrika_by_domain = [];
